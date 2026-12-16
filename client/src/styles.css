@@ -1389,3 +1389,165 @@ a {
     font-size: 0.73rem;
   }
 }
+
+.context-package-panel {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.context-create-prompt {
+  display: grid;
+  justify-items: start;
+  gap: 0.8rem;
+  padding: 0 1.35rem 1.2rem;
+}
+
+.context-create-prompt p {
+  margin: 0;
+}
+
+.context-package-header {
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.context-package-header .muted {
+  margin: 0.4rem 0 0;
+}
+
+.context-readiness {
+  flex: 0 0 auto;
+  border: 1px solid #e7eaf0;
+  border-radius: 999px;
+  padding: 0.35rem 0.7rem;
+  color: #8490a4;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.context-readiness.is-ready {
+  border-color: #9bd8ba;
+  color: #16794c;
+  background: #edf9f2;
+}
+
+.context-source {
+  border: 1px solid #e7eaf0;
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  background: #f7f8fb;
+}
+
+.context-source summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.context-source-grid,
+.context-readonly-grid,
+.context-history-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.context-source-grid {
+  margin: 1rem 0 0;
+}
+
+.context-source-grid > div,
+.context-readonly-grid > div,
+.context-history-grid > section {
+  min-width: 0;
+}
+
+.context-source-grid dt,
+.context-readonly-grid h3,
+.context-history-grid h3 {
+  margin: 0 0 0.35rem;
+  color: #657187;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.context-source-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.context-source-wide {
+  grid-column: 1 / -1;
+}
+
+.context-source-grid ol,
+.context-readonly-grid ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.context-completeness {
+  display: grid;
+  gap: 0.3rem;
+  border: 1px solid #f1d29a;
+  border-radius: 0.75rem;
+  padding: 0.8rem 1rem;
+  color: #79500b;
+  background: #fff9eb;
+  font-size: 0.88rem;
+}
+
+.context-completeness.is-complete {
+  border-color: #a7ddc1;
+  color: #176b45;
+  background: #effaf4;
+}
+
+.context-actions {
+  flex-wrap: wrap;
+}
+
+.context-history-grid {
+  border-top: 1px solid #e7eaf0;
+  padding-top: 1.1rem;
+}
+
+.context-timeline {
+  display: grid;
+  gap: 0.8rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.context-timeline li {
+  border-left: 2px solid #e7eaf0;
+  padding: 0.1rem 0 0.1rem 0.8rem;
+}
+
+.context-timeline time {
+  display: block;
+  margin-top: 0.15rem;
+  color: #8490a4;
+  font-size: 0.75rem;
+}
+
+.context-timeline p {
+  margin: 0.35rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .context-source-grid,
+  .context-readonly-grid,
+  .context-history-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .context-source-wide {
+    grid-column: auto;
+  }
+
+  .context-package-header {
+    flex-direction: column;
+  }
+}

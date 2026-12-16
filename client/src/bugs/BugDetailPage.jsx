@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
 import { bugApi } from "./api.js";
+import ContextPackagePanel from "./ContextPackagePanel.jsx";
 
 const transitions = {
   Open: ["Assigned"],
@@ -274,6 +275,7 @@ export default function BugDetailPage() {
               </div>
             )}
           </section>
+          <ContextPackagePanel bug={bug} user={user} />
         </div>
 
         <aside className="detail-side-column">

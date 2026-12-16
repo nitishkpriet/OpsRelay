@@ -14,5 +14,10 @@ export function errorHandler(error, _request, response, next) {
     console.error(error);
   }
 
-  response.status(status).json({ error: { message } });
+  response.status(status).json({
+    error: {
+      message,
+      ...(Array.isArray(error.missingFields) ? { missingFields: error.missingFields } : {})
+    }
+  });
 }
