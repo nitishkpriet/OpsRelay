@@ -3,15 +3,27 @@ import cookieParser from "cookie-parser";
 import { errorHandler } from "./middleware/error-handler.js";
 import { notFoundHandler } from "./middleware/not-found-handler.js";
 import { Bug } from "./models/bug.js";
+import { ContextPackage } from "./models/context-package.js";
+import { Incident } from "./models/incident.js";
+import { IncidentActivity } from "./models/incident-activity.js";
+import { IncidentCounter } from "./models/incident-counter.js";
+import { IncidentHandover } from "./models/incident-handover.js";
+import { IncidentTask } from "./models/incident-task.js";
 import { User } from "./models/user.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createBugRouter } from "./routes/bugs.js";
 import { createContextPackageRouter } from "./routes/context-packages.js";
+import { createIncidentRouter } from "./routes/incidents.js";
 import { healthRouter } from "./routes/health.js";
 
 export function createApp({
   bugModel = Bug,
-  contextPackageModel,
+  contextPackageModel = ContextPackage,
+  incidentModel = Incident,
+  incidentCounterModel = IncidentCounter,
+  incidentActivityModel = IncidentActivity,
+  incidentTaskModel = IncidentTask,
+  incidentHandoverModel = IncidentHandover,
   userModel = User,
   jwtSecret = process.env.JWT_SECRET
 } = {}) {
@@ -23,8 +35,19 @@ export function createApp({
   app.use("/api/auth", createAuthRouter({ User: userModel, jwtSecret }));
   app.use("/api/bugs", createBugRouter({ bugModel, userModel, jwtSecret }));
   app.use("/api/context-packages/bugs", createContextPackageRouter({
-    ...(contextPackageModel ? { contextPackageModel } : {}),
+    contextPackageModel,
     bugModel,
+    userModel,
+    jwtSecret
+  }));
+  app.use("/api/incidents", createIncidentRouter({
+    incidentModel,
+    incidentCounterModel,
+    incidentActivityModel,
+    incidentTaskModel,
+    incidentHandoverModel,
+    bugModel,
+    contextPackageModel,
     userModel,
     jwtSecret
   }));

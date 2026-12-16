@@ -20,13 +20,22 @@ export default function BugTrailLayout() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <Link className="app-brand" to="/bugs" aria-label="OpsRelay BugTrail home">
+        <Link
+          className="app-brand"
+          to={user.role === "responder" ? "/incidents" : "/bugs"}
+          aria-label="OpsRelay home"
+        >
           <span className="brand-mark">O</span>
-          <span>OpsRelay<span className="brand-divider">/</span><strong>BugTrail</strong></span>
+          <span>OpsRelay<span className="brand-divider">/</span><strong>Response</strong></span>
         </Link>
         <nav className="primary-nav" aria-label="Main navigation">
-          <NavLink to="/bugs" end className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
-            Issues
+          {user.role !== "responder" && (
+            <NavLink to="/bugs" end className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
+              BugTrail
+            </NavLink>
+          )}
+          <NavLink to="/incidents" end className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
+            Incidents
           </NavLink>
         </nav>
         <div className="account-actions">

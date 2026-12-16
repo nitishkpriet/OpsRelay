@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { contextPackageApi } from "./context-package-api.js";
+import { incidentApi } from "../incidents/api.js";
 
 function splitLines(value) {
   return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -35,8 +37,16 @@ export default function ContextPackagePanel({ bug, user }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [linkedIncident, setLinkedIncident] = useState(null);
+  const [escalationValues, setEscalationValues] = useState(null);
+  const [showEscalationForm, setShowEscalationForm] = useState(false);
+  const [escalationLoading, setEscalationLoading] = useState(false);
+  const [escalationSaving, setEscalationSaving] = useState(false);
+  const [escalationError, setEscalationError] = useState("");
 
   const canEdit = ["admin", "tester"].includes(user.role) ||
+    (user.role === "developer" && bug.assignee === user.id);
+  const canEscalate = ["admin", "tester"].includes(user.role) ||
     (user.role === "developer" && bug.assignee === user.id);
 
   useEffect(() => {
@@ -79,6 +89,33 @@ export default function ContextPackagePanel({ bug, user }) {
       controller.abort();
     };
   }, [bug.bugId]);
+
+  useEffect(() => {
+    setEscalationValues({
+      title: bug.title,
+      description: bug.description,
+      severity: "SEV-2",
+      impact: "",
+      affectedServices: ""
+    });
+    setLinkedIncident(null);
+    setEscalationError("");
+    setShowEscalationForm(false);
+    if (!canEscalate) return undefined;
+    const controller = new AbortController();
+    setEscalationLoading(true);
+    incidentApi.getByBug(bug.bugId, { signal: controller.signal })
+      .then(({ incident }) => setLinkedIncident(incident))
+      .catch((requestError) => {
+        if (requestError.status !== 404 && requestError.name !== "AbortError") {
+          setEscalationError(requestError.message);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setEscalationLoading(false);
+      });
+    return () => controller.abort();
+  }, [bug.bugId, bug.title, bug.description, canEscalate]);
 
   function updateField(event) {
     setValues((current) => ({ ...current, [event.target.name]: event.target.value }));
@@ -151,6 +188,51 @@ export default function ContextPackagePanel({ bug, user }) {
     );
   }
 
+  function updateEscalationField(event) {
+    setEscalationValues((current) => ({ ...current, [event.target.name]: event.target.value }));
+  }
+
+  async function escalate(event) {
+    event.preventDefault();
+    setEscalationError("");
+    const incident = {
+      ...escalationValues,
+      title: escalationValues.title.trim(),
+      description: escalationValues.description.trim(),
+      impact: escalationValues.impact.trim(),
+      affectedServices: splitLines(escalationValues.affectedServices)
+    };
+    if (!incident.affectedServices.length) {
+      setEscalationError("Add at least one affected service.");
+      return;
+    }
+    if (incident.affectedServices.length > 30) {
+      setEscalationError("An incident can include up to 30 affected services.");
+      return;
+    }
+    setEscalationSaving(true);
+    try {
+      const { incident: created } = await incidentApi.escalate(bug.bugId, incident);
+      setLinkedIncident(created);
+      setShowEscalationForm(false);
+      setSuccess(`${bug.bugId} was escalated to ${created.incidentId}.`);
+    } catch (requestError) {
+      setEscalationError(requestError.message);
+      if (requestError.status === 409) {
+        try {
+          const { incident: existing } = await incidentApi.getByBug(bug.bugId);
+          setLinkedIncident(existing);
+        } catch (lookupError) {
+          if (lookupError.status !== 404) {
+            setEscalationError(`${requestError.message} ${lookupError.message}`);
+          }
+        }
+      }
+    } finally {
+      setEscalationSaving(false);
+    }
+  }
+
   if (loading) {
     return (
       <section className="panel detail-card context-package-panel" aria-labelledby="context-heading">
@@ -212,6 +294,71 @@ export default function ContextPackagePanel({ bug, user }) {
           <strong>{validation.complete ? "All required context is complete." : `${missingFields.length} required ${missingFields.length === 1 ? "field is" : "fields are"} missing.`}</strong>
           {!validation.complete && <span>{missingFields.join(" · ")}</span>}
         </div>
+      )}
+
+      {canEscalate && (
+        <section className="bug-escalation-panel" aria-label="Bug escalation">
+          <div className="bug-escalation-heading">
+            <div>
+              <p className="section-kicker">OPSRELAY ESCALATION</p>
+              <h3>Production incident</h3>
+            </div>
+            {linkedIncident && (
+              <Link className="button button-secondary" to={`/incidents/${encodeURIComponent(linkedIncident.incidentId)}`}>
+                Open {linkedIncident.incidentId}
+              </Link>
+            )}
+          </div>
+          {escalationError && <div className="error-alert global-alert" role="alert">{escalationError}</div>}
+          {escalationLoading ? (
+            <p className="muted">Checking for a linked incident…</p>
+          ) : linkedIncident ? (
+            <p className="muted">This bug is already linked to {linkedIncident.incidentId}; duplicate escalation is disabled.</p>
+          ) : !contextPackage.ready || !validation?.complete ? (
+            <p className="muted">Complete and mark the Context Package ready before escalating this bug.</p>
+          ) : (
+            <>
+              {!showEscalationForm ? (
+                <button className="button button-primary" type="button" onClick={() => setShowEscalationForm(true)}>
+                  Escalate to incident
+                </button>
+              ) : (
+                <form className="incident-escalation-form" onSubmit={escalate}>
+                  <div className="form-grid">
+                    <label className="form-field full-width">
+                      <span>Incident title</span>
+                      <input name="title" value={escalationValues?.title ?? ""} onChange={updateEscalationField} required maxLength={200} />
+                    </label>
+                    <label className="form-field full-width">
+                      <span>Description</span>
+                      <textarea name="description" value={escalationValues?.description ?? ""} onChange={updateEscalationField} required rows={3} maxLength={10000} />
+                    </label>
+                    <label className="form-field">
+                      <span>Severity</span>
+                      <select name="severity" value={escalationValues?.severity ?? "SEV-2"} onChange={updateEscalationField}>
+                        <option>SEV-1</option><option>SEV-2</option><option>SEV-3</option><option>SEV-4</option>
+                      </select>
+                    </label>
+                    <label className="form-field">
+                      <span>Impact</span>
+                      <textarea name="impact" value={escalationValues?.impact ?? ""} onChange={updateEscalationField} rows={2} maxLength={5000} required />
+                    </label>
+                    <label className="form-field full-width">
+                      <span>Affected services <small>One per line</small></span>
+                      <textarea name="affectedServices" value={escalationValues?.affectedServices ?? ""} onChange={updateEscalationField} rows={2} required />
+                    </label>
+                  </div>
+                  <div className="inline-form-actions">
+                    <button className="button button-quiet" type="button" onClick={() => setShowEscalationForm(false)} disabled={escalationSaving}>Cancel</button>
+                    <button className="button button-primary" type="submit" disabled={escalationSaving}>
+                      {escalationSaving ? "Escalating…" : "Create linked incident"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
+        </section>
       )}
 
       {canEdit ? (

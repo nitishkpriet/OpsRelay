@@ -1,5 +1,6 @@
 import { createApp } from "./app.js";
 import { connectDatabase } from "./config/database.js";
+import { Incident } from "./models/incident.js";
 
 const port = Number(process.env.PORT ?? 3000);
 
@@ -8,6 +9,7 @@ try {
     throw new Error("JWT_SECRET must be set to at least 32 characters before starting the API");
   }
   await connectDatabase();
+  await Incident.createIndexes();
 
   createApp().listen(port, () => {
     console.log(`OpsRelay API listening on port ${port}`);

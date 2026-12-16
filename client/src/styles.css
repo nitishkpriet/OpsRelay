@@ -1551,3 +1551,384 @@ a {
     flex-direction: column;
   }
 }
+
+.incident-summary .summary-icon {
+  background: #fff0ed;
+  color: #c44935;
+}
+
+.incident-table .bug-title-cell small {
+  display: block;
+  margin-top: 0.3rem;
+  color: #8791a5;
+  font-size: 0.68rem;
+  font-weight: 500;
+}
+
+.incident-status-badge,
+.incident-severity-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.3rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.incident-status-open {
+  background: #fff4e5;
+  color: #ad6b12;
+}
+
+.incident-status-investigating {
+  background: #eaf1ff;
+  color: #4163b2;
+}
+
+.incident-status-mitigated {
+  background: #e9f8f0;
+  color: #278459;
+}
+
+.incident-status-resolved {
+  background: #e6f6f3;
+  color: #237b70;
+}
+
+.incident-status-closed {
+  background: #eef0f4;
+  color: #697386;
+}
+
+.incident-severity-sev-1 {
+  background: #fde9ec;
+  color: #b42335;
+}
+
+.incident-severity-sev-2 {
+  background: #fff0e7;
+  color: #bf552b;
+}
+
+.incident-severity-sev-3 {
+  background: #fff7df;
+  color: #9c7417;
+}
+
+.incident-severity-sev-4 {
+  background: #edf2f7;
+  color: #58667b;
+}
+
+.incident-form .form-section {
+  padding-top: 1.4rem;
+}
+
+.incident-detail-layout {
+  grid-template-columns: minmax(0, 1fr) 21rem;
+}
+
+.incident-detail-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.incident-detail-card .panel-header {
+  padding: 0 0 1rem;
+}
+
+.incident-detail-heading .detail-id-row {
+  flex-wrap: wrap;
+}
+
+.incident-description,
+.incident-impact p {
+  color: #68748a;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.incident-impact,
+.incident-services {
+  margin-top: 1.2rem;
+}
+
+.incident-impact > strong,
+.incident-services > strong {
+  color: #39465f;
+  font-size: 0.8rem;
+}
+
+.incident-impact p {
+  margin: 0.35rem 0 0;
+}
+
+.incident-services ul,
+.context-source-grid ul,
+.context-source-grid ol {
+  margin: 0.45rem 0 0;
+  padding-left: 1.2rem;
+  color: #68748a;
+  line-height: 1.6;
+}
+
+.incident-services li + li,
+.context-source-grid li + li {
+  margin-top: 0.2rem;
+}
+
+.incident-source-summary {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.9rem;
+  border: 1px solid #e8ebf3;
+  border-radius: 0.65rem;
+  background: #f9faff;
+}
+
+.incident-source-summary strong {
+  color: #35415a;
+}
+
+.incident-source-summary p {
+  margin: 0;
+  color: #758096;
+  line-height: 1.55;
+}
+
+.incident-detail-card .context-source-grid {
+  margin-top: 1rem;
+}
+
+.incident-context-history {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.incident-context-history h3,
+.incident-task-create h3,
+.incident-handover-form h3 {
+  margin: 0 0 0.75rem;
+  color: #39465f;
+  font-size: 0.82rem;
+}
+
+.incident-responders,
+.handover-history {
+  display: grid;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.incident-responders li {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.incident-responders .user-avatar {
+  width: 2rem;
+  height: 2rem;
+}
+
+.incident-responder-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  color: #4b566c;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.incident-responder-name small {
+  margin-top: 0.15rem;
+  color: #758096;
+  font-size: 0.65rem;
+  font-weight: 500;
+}
+
+.compact-action {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.7rem;
+}
+
+.incident-responder-controls,
+.incident-task-create,
+.incident-handover-form,
+.incident-reopen-form {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid #edf0f5;
+}
+
+.incident-investigation-update {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+}
+
+.incident-task-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.incident-task {
+  display: grid;
+  gap: 0.7rem;
+  padding: 0.9rem;
+  border: 1px solid #e8ebf3;
+  border-radius: 0.7rem;
+}
+
+.incident-task-readonly {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+}
+
+.incident-task-readonly strong {
+  color: #39465f;
+  font-size: 0.82rem;
+}
+
+.incident-task-readonly p,
+.incident-task-readonly small {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #758096;
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.task-status {
+  padding: 0.25rem 0.45rem;
+  border-radius: 999px;
+  background: #f0f2f6;
+  color: #626c7d;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.task-status-in-progress {
+  background: #eaf1ff;
+  color: #4163b2;
+}
+
+.task-status-completed {
+  background: #e9f8f0;
+  color: #278459;
+}
+
+.handover-history {
+  list-style: none;
+}
+
+.handover-history li {
+  padding: 0.8rem 0;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.handover-history-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem;
+  color: #4b566c;
+  font-size: 0.76rem;
+}
+
+.handover-history-heading time {
+  color: #8490a4;
+  font-size: 0.66rem;
+}
+
+.handover-history p,
+.handover-history details {
+  color: #758096;
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.handover-history p {
+  margin: 0.45rem 0;
+}
+
+.handover-history details summary {
+  cursor: pointer;
+  color: #5362c7;
+  font-weight: 650;
+}
+
+.incident-timeline-pagination {
+  justify-content: space-between;
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 950px) {
+  .incident-detail-layout {
+    grid-template-columns: minmax(0, 1fr) 17rem;
+  }
+}
+
+@media (max-width: 760px) {
+  .incident-detail-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .incident-context-history {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bug-escalation-panel {
+  display: grid;
+  gap: 0.8rem;
+  margin: 0 0 1.1rem;
+  padding: 1rem;
+  border: 1px solid #e6e9f4;
+  border-radius: 0.7rem;
+  background: #f9faff;
+}
+
+.bug-escalation-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.bug-escalation-heading .section-kicker {
+  margin-bottom: 0.3rem;
+}
+
+.bug-escalation-heading h3 {
+  margin: 0;
+  color: #29344c;
+  font-size: 0.95rem;
+}
+
+.incident-escalation-form {
+  display: grid;
+  gap: 0.8rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid #e8ebf3;
+}
+
+@media (max-width: 520px) {
+  .bug-escalation-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
