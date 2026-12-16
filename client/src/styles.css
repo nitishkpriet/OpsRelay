@@ -1,0 +1,182 @@
+@import "tailwindcss";
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+a {
+  color: inherit;
+}
+
+.auth-shell,
+.dashboard-shell {
+  min-height: 100vh;
+  background: #020617;
+  color: #f1f5f9;
+}
+
+.auth-shell {
+  display: grid;
+  place-items: center;
+  padding: 2rem 1.25rem;
+}
+
+.auth-card {
+  width: min(100%, 28rem);
+  padding: 2.5rem;
+  border: 1px solid #1e293b;
+  border-radius: 1rem;
+  background: #0f172a;
+  box-shadow: 0 24px 70px #0005;
+}
+
+.brand {
+  color: #f8fafc;
+  font-size: 1.25rem;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.eyebrow {
+  margin: 2rem 0 0.5rem;
+  color: #22d3ee;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.auth-card h1,
+.dashboard-content h1 {
+  margin: 0;
+  font-size: clamp(2rem, 7vw, 2.75rem);
+  letter-spacing: -0.04em;
+}
+
+.muted,
+.input-hint {
+  color: #94a3b8;
+}
+
+.auth-card form {
+  display: grid;
+  gap: 1.1rem;
+  margin-top: 2rem;
+}
+
+.auth-card label {
+  display: grid;
+  gap: 0.5rem;
+  color: #e2e8f0;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.auth-card input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid #334155;
+  border-radius: 0.55rem;
+  outline: none;
+  background: #020617;
+  color: #f8fafc;
+}
+
+.auth-card input:focus {
+  border-color: #22d3ee;
+  box-shadow: 0 0 0 3px #22d3ee22;
+}
+
+.input-hint {
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.primary-button,
+.secondary-button {
+  padding: 0.8rem 1rem;
+  border: 0;
+  border-radius: 0.55rem;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.primary-button {
+  background: #22d3ee;
+  color: #082f49;
+}
+
+.primary-button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.secondary-button {
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.form-error {
+  color: #fca5a5;
+}
+
+.auth-switch {
+  margin: 1.5rem 0 0;
+  color: #94a3b8;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.auth-switch a {
+  color: #67e8f9;
+  font-weight: 650;
+}
+
+.dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.25rem clamp(1.25rem, 6vw, 5rem);
+  border-bottom: 1px solid #1e293b;
+}
+
+.dashboard-content {
+  width: min(100% - 2.5rem, 52rem);
+  margin: 0 auto;
+  padding: clamp(4rem, 12vh, 8rem) 0;
+}
+
+.dashboard-content .eyebrow {
+  margin-top: 0;
+}
+
+.role-card {
+  display: flex;
+  width: fit-content;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 2.5rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid #1e293b;
+  border-radius: 0.75rem;
+  background: #0f172a;
+  text-transform: capitalize;
+}
