@@ -38,5 +38,8 @@ OpsRelay is a unified Bug, Incident & Context Continuity Platform. It combines d
 
 ## Build, test, and lint
 
-- The repository does not yet define build, test, or lint commands. Do not assume scripts or install dependencies.
-- Once project manifests and scripts exist, document their exact commands here, including how to run an individual test.
+- From the repository root, run `npm install` to install workspace dependencies.
+- Run `npm run build` to build the React/Vite client.
+- Run `npm test` to run the server tests; run an individual test with `npm test -- --test-name-pattern="health endpoint"`.
+- Start the client with `npm run dev:client` and the API with `npm run dev:server`.
+- The API requires `MONGODB_URI` to be set before it starts.
