@@ -76,14 +76,33 @@ function sessionCookie(response) {
   return response.headers.get("set-cookie")?.split(";")[0];
 }
 
+async function withNodeEnv(value, action) {
+  const previous = process.env.NODE_ENV;
+  if (value === undefined) {
+    delete process.env.NODE_ENV;
+  } else {
+    process.env.NODE_ENV = value;
+  }
+  try {
+    return await action();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = previous;
+    }
+  }
+}
+
 test("registration hashes the password and never accepts a public role", async () => {
-  const response = await post("register", {
-    name: "  Alex Developer ",
-    email: "ALEX@example.com",
-    password: "StrongPass1!",
-    role: "admin"
-  });
+  const response = await withNodeEnv("production", () => post("register", {
+      name: "  Alex Developer ",
+      email: "ALEX@example.com",
+      password: "StrongPass1!",
+      role: "admin"
+    }));
   const body = await response.json();
+  const setCookie = response.headers.get("set-cookie");
 
   assert.equal(response.status, 201);
   assert.deepEqual(body.user, {
@@ -95,8 +114,11 @@ test("registration hashes the password and never accepts a public role", async (
   assert.notEqual(users.get("alex@example.com").password, "StrongPass1!");
   assert.match(users.get("alex@example.com").password, /^\$2[aby]\$/);
   assert.match(sessionCookie(response), /^opsrelay_token=/);
-  assert.match(response.headers.get("set-cookie"), /HttpOnly/i);
-  assert.match(response.headers.get("set-cookie"), /SameSite=Strict/i);
+  assert.match(setCookie, /;\s*Path=\/api(?:;|$)/i);
+  assert.match(setCookie, /;\s*HttpOnly(?:;|$)/i);
+  assert.match(setCookie, /;\s*Secure(?:;|$)/i);
+  assert.match(setCookie, /;\s*SameSite=Strict(?:;|$)/i);
+  assert.doesNotMatch(setCookie, /;\s*Domain=/i);
 });
 
 test("registration rejects weak passwords and duplicate email addresses", async () => {
@@ -131,6 +153,28 @@ test("login rejects invalid credentials and returns a cookie for valid credentia
   assert.match(sessionCookie(response), /^opsrelay_token=/);
 });
 
+test("session cookie Secure flag follows NODE_ENV without weakening the default", async () => {
+  for (const [nodeEnv, expectSecure] of [
+    ["development", false],
+    ["production", true],
+    [undefined, true]
+  ]) {
+    const response = await withNodeEnv(nodeEnv, () => post("login", {
+      email: "alex@example.com",
+      password: "StrongPass1!"
+    }));
+    const setCookie = response.headers.get("set-cookie");
+
+    assert.equal(response.status, 200);
+    assert.match(setCookie, /;\s*Path=\/api(?:;|$)/i);
+    if (expectSecure) {
+      assert.match(setCookie, /;\s*Secure(?:;|$)/i);
+    } else {
+      assert.doesNotMatch(setCookie, /;\s*Secure(?:;|$)/i);
+    }
+  }
+});
+
 test("current-user endpoint requires a valid session and returns the persisted role", async () => {
   const anonymous = await fetch(`${baseUrl}/api/auth/me`);
   assert.equal(anonymous.status, 401);
@@ -149,19 +193,28 @@ test("current-user endpoint requires a valid session and returns the persisted r
 });
 
 test("logout clears the authentication cookie", async () => {
-  const login = await post("login", {
-    email: "alex@example.com",
-    password: "StrongPass1!"
+  const { cookie, response } = await withNodeEnv("production", async () => {
+    const login = await post("login", {
+      email: "alex@example.com",
+      password: "StrongPass1!"
+    });
+    const cookie = sessionCookie(login);
+    const response = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: "POST",
+      headers: { cookie }
+    });
+    return { cookie, response };
   });
-  const cookie = sessionCookie(login);
-  const response = await fetch(`${baseUrl}/api/auth/logout`, {
-    method: "POST",
-    headers: { cookie }
-  });
+  const clearedCookie = response.headers.get("set-cookie");
+
   assert.equal(response.status, 200);
-  assert.match(response.headers.get("set-cookie"), /Expires=Thu, 01 Jan 1970/i);
-  assert.doesNotMatch(response.headers.get("set-cookie"), /Max-Age=86400/i);
-  assert.match(response.headers.get("set-cookie"), /HttpOnly/i);
+  assert.match(clearedCookie, /Expires=Thu, 01 Jan 1970/i);
+  assert.doesNotMatch(clearedCookie, /Max-Age=86400/i);
+  assert.match(clearedCookie, /;\s*Path=\/api(?:;|$)/i);
+  assert.match(clearedCookie, /;\s*HttpOnly(?:;|$)/i);
+  assert.match(clearedCookie, /;\s*Secure(?:;|$)/i);
+  assert.match(clearedCookie, /;\s*SameSite=Strict(?:;|$)/i);
+  assert.doesNotMatch(clearedCookie, /;\s*Domain=/i);
 
   const staleSession = await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie } });
   assert.equal(staleSession.status, 401);

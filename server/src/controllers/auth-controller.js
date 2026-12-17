@@ -6,7 +6,7 @@ function cookieOptions() {
     httpOnly: true,
     secure: process.env.NODE_ENV !== "development",
     sameSite: "strict",
-    path: "/api/auth",
+    path: "/api",
     maxAge: oneDay
   };
 }

@@ -54,14 +54,29 @@ function cleanStringArray(value, field, { maxItems, maxLength }) {
   return value.map((item, index) => cleanString(item, `${field}[${index}]`, maxLength));
 }
 
-function canAccess(user, bug) {
+function sameUserId(value, userId) {
+  return String(value?._id ?? value) === userId;
+}
+
+function canReadSourceBug(user, bug) {
   if (user.role === "admin" || user.role === "tester") return true;
   return user.role === "developer" &&
-    String(bug.assignee) === user.id;
+    (sameUserId(bug.assignee, user.id) || sameUserId(bug.reporter, user.id));
+}
+
+function canEditContext(user, bug) {
+  if (user.role === "admin" || user.role === "tester") return true;
+  return user.role === "developer" && sameUserId(bug.assignee, user.id);
 }
 
 function assertCanAccess(user, bug) {
-  if (!canAccess(user, bug)) {
+  if (!canReadSourceBug(user, bug)) {
+    throw httpError(404, "Source bug not found");
+  }
+}
+
+function assertCanEditContext(user, bug) {
+  if (!canEditContext(user, bug)) {
     throw httpError(404, "Source bug not found");
   }
 }
@@ -154,6 +169,7 @@ export function createContextPackageService({ ContextPackage, Bug }) {
       }
 
       const bug = await getSourceBug(bugId, user);
+      assertCanEditContext(user, bug);
       const context = await ContextPackage.findOne({ bug: bug._id });
       if (!context) throw httpError(404, "Context package not found");
 
@@ -194,20 +210,18 @@ export function createContextPackageService({ ContextPackage, Bug }) {
         });
       }
 
-      if ("ready" in input) {
-        if (input.ready) {
-          const completeness = getContextCompleteness(context);
-          if (!completeness.complete) {
-            throw httpError(400, "Context package is incomplete", completeness);
-          }
-          context.ready = true;
-          context.readyAt = new Date();
-          context.readyBy = user.id;
-        } else {
-          context.ready = false;
-          context.readyAt = null;
-          context.readyBy = null;
+      const completeness = getContextCompleteness(context);
+      if ("ready" in input && input.ready) {
+        if (!completeness.complete) {
+          throw httpError(400, "Context package is incomplete", completeness);
         }
+        context.ready = true;
+        context.readyAt = new Date();
+        context.readyBy = user.id;
+      } else if ("ready" in input || (context.ready && !completeness.complete)) {
+        context.ready = false;
+        context.readyAt = null;
+        context.readyBy = null;
       }
 
       await context.save();

@@ -63,6 +63,27 @@ export const incidentApi = {
       body: JSON.stringify({ reason })
     });
   },
+  resolutions(incidentId, options) {
+    return request(incidentPath(incidentId, "/resolutions"), options);
+  },
+  createResolution(incidentId, resolution) {
+    return request(incidentPath(incidentId, "/resolutions"), {
+      method: "POST",
+      body: JSON.stringify(resolution)
+    });
+  },
+  createVerification(incidentId, resolutionId, verification) {
+    return request(
+      incidentPath(
+        incidentId,
+        `/resolutions/${encodeURIComponent(resolutionId)}/verifications`
+      ),
+      {
+        method: "POST",
+        body: JSON.stringify(verification)
+      }
+    );
+  },
   addInvestigationUpdate(incidentId, body) {
     return request(incidentPath(incidentId, "/updates"), {
       method: "POST",

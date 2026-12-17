@@ -23,18 +23,18 @@ const contextActivitySchema = new mongoose.Schema(
 
 const sourceSnapshotSchema = new mongoose.Schema(
   {
-    bugId: { type: String, required: true },
-    title: { type: String, required: true },
-    description: { type: String, required: true },
-    reproductionSteps: { type: [String], required: true },
-    expectedResult: { type: String, required: true },
-    actualResult: { type: String, required: true },
-    reporter: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-    reporterName: { type: String, required: true },
+    bugId: { type: String, required: true, immutable: true },
+    title: { type: String, required: true, immutable: true },
+    description: { type: String, required: true, immutable: true },
+    reproductionSteps: { type: [String], required: true, immutable: true },
+    expectedResult: { type: String, required: true, immutable: true },
+    actualResult: { type: String, required: true, immutable: true },
+    reporter: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, immutable: true },
+    reporterName: { type: String, required: true, immutable: true },
     assignee: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     assigneeName: { type: String, default: null },
-    bugCreatedAt: { type: Date, required: true },
-    bugUpdatedAt: { type: Date, required: true }
+    bugCreatedAt: { type: Date, required: true, immutable: true },
+    bugUpdatedAt: { type: Date, required: true, immutable: true }
   },
   { _id: false }
 );
@@ -48,7 +48,7 @@ const contextPackageSchema = new mongoose.Schema(
       unique: true,
       immutable: true
     },
-    source: { type: sourceSnapshotSchema, required: true, immutable: true },
+    source: { type: sourceSnapshotSchema, required: true },
     evidenceReferences: {
       type: [{ type: String, trim: true, maxlength: 2048 }],
       default: [],

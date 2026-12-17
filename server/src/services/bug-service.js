@@ -106,6 +106,32 @@ function assertRole(user, roles) {
   if (!roles.includes(user.role)) throw httpError(403, "Insufficient permissions");
 }
 
+function withSession(query, session) {
+  return session && typeof query?.session === "function"
+    ? query.session(session)
+    : query;
+}
+
+async function executeMongoTransaction(Bug, operation) {
+  const session = await Bug.db.startSession();
+  let result;
+  try {
+    await session.withTransaction(
+      async () => {
+        result = await operation(session);
+      },
+      {
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" },
+        readPreference: "primary"
+      }
+    );
+    return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
 function normalizeReport(input, { create }) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw httpError(400, "A JSON object is required");
@@ -156,7 +182,13 @@ function normalizeFilter(value, label, options) {
   return enumField(values[0], label, options);
 }
 
-export function createBugService({ Bug, User, idFactory = randomUUID }) {
+export function createBugService({
+  Bug,
+  ContextPackage,
+  User,
+  transactionRunner = (operation) => executeMongoTransaction(Bug, operation),
+  idFactory = randomUUID
+}) {
   return {
     async create(input, user) {
       assertRole(user, ["admin", "tester", "developer"]);
@@ -268,17 +300,32 @@ export function createBugService({ Bug, User, idFactory = randomUUID }) {
       if (!assignee || assignee.role !== "developer") {
         throw httpError(400, "Assignee must be an existing developer");
       }
-      const bug = await this.get(bugId, user);
-      const previousStatus = bug.status;
-      bug.assignee = assignee.id ?? assignee._id;
-      bug.assigneeName = assignee.name;
-      addActivity(bug, user, "assigned", `Assigned to ${assignee.name}`);
-      if (bug.status === "Open" || bug.status === "Reopened") {
-        bug.status = "Assigned";
-        addActivity(bug, user, "status_changed", `Status changed from ${previousStatus} to Assigned`);
-      }
-      await bug.save();
-      return bug;
+      return transactionRunner(async (session) => {
+        const bug = await withSession(Bug.findOne({ bugId }), session);
+        if (!bug) throw httpError(404, "Bug not found");
+        assertReadable(user, bug);
+
+        const previousStatus = bug.status;
+        bug.assignee = assignee.id ?? assignee._id;
+        bug.assigneeName = assignee.name;
+        addActivity(bug, user, "assigned", `Assigned to ${assignee.name}`);
+        if (bug.status === "Open" || bug.status === "Reopened") {
+          bug.status = "Assigned";
+          addActivity(bug, user, "status_changed", `Status changed from ${previousStatus} to Assigned`);
+        }
+        await bug.save({ session });
+
+        const contextPackage = await withSession(
+          ContextPackage.findOne({ bug: bug._id }),
+          session
+        );
+        if (contextPackage) {
+          contextPackage.source.assignee = assignee.id ?? assignee._id;
+          contextPackage.source.assigneeName = assignee.name;
+          await contextPackage.save({ session });
+        }
+        return bug;
+      });
     },
 
     async changeStatus(bugId, status, user) {
@@ -301,6 +348,12 @@ export function createBugService({ Bug, User, idFactory = randomUUID }) {
 
       if (!transitions[bug.status]?.includes(status)) {
         throw httpError(400, `Cannot transition a bug from ${bug.status} to ${status}`);
+      }
+      if (status === "Assigned") {
+        const assignee = bug.assignee ? await User.findById(bug.assignee) : null;
+        if (!assignee || assignee.role !== "developer") {
+          throw httpError(400, "A valid developer assignee is required before moving a bug to Assigned");
+        }
       }
       const previousStatus = bug.status;
       bug.status = status;

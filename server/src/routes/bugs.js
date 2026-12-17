@@ -2,17 +2,25 @@ import { Router } from "express";
 import { createBugController } from "../controllers/bug-controller.js";
 import { createAuthMiddleware } from "../middleware/auth.js";
 import { Bug } from "../models/bug.js";
+import { ContextPackage } from "../models/context-package.js";
 import { User } from "../models/user.js";
 import { createBugService } from "../services/bug-service.js";
 
 export function createBugRouter({
   bugModel = Bug,
+  contextPackageModel = ContextPackage,
   userModel = User,
-  jwtSecret = process.env.JWT_SECRET
+  jwtSecret = process.env.JWT_SECRET,
+  transactionRunner
 } = {}) {
   const router = Router();
   const { authenticate } = createAuthMiddleware({ User: userModel, jwtSecret });
-  const service = createBugService({ Bug: bugModel, User: userModel });
+  const service = createBugService({
+    Bug: bugModel,
+    ContextPackage: contextPackageModel,
+    User: userModel,
+    transactionRunner
+  });
   const controller = createBugController({ service });
 
   router.use(authenticate);

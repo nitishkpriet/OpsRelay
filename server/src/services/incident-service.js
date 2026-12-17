@@ -1,14 +1,16 @@
+import { createHash, randomUUID } from "node:crypto";
 import { getContextCompleteness } from "./context-package-service.js";
 import {
   INCIDENT_SEVERITIES,
   INCIDENT_STATUSES
 } from "../models/incident.js";
+import { INCIDENT_VERIFICATION_RESULTS } from "../models/incident-verification.js";
 import { INVESTIGATION_TASK_STATUSES } from "../models/incident-task.js";
 
 const normalTransitions = {
   Open: ["Investigating"],
   Investigating: ["Mitigated"],
-  Mitigated: ["Resolved"],
+  Mitigated: [],
   Resolved: ["Closed"],
   Closed: []
 };
@@ -68,7 +70,11 @@ function escapeRegex(value) {
 }
 
 function idOf(value) {
-  return value?.id ?? value?._id?.toString() ?? value?.toString();
+  return typeof value?.id === "string" ? value.id : referenceId(value);
+}
+
+function referenceId(value) {
+  return value?._id?.toString() ?? value?.toString();
 }
 
 function isIncidentResponder(incident, userId) {
@@ -117,6 +123,56 @@ function normalizeIncident(input) {
       maxItems: 30,
       maxLength: 200
     })
+  };
+}
+
+function normalizeResolution(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw httpError(400, "A JSON object is required");
+  }
+  const allowedFields = new Set([
+    "summary",
+    "rootCause",
+    "correctiveActions",
+    "evidenceReferences"
+  ]);
+  const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
+  if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
+
+  return {
+    summary: stringField(input.summary, "summary", { max: 5000 }),
+    rootCause: stringField(input.rootCause, "rootCause", { max: 5000 }),
+    correctiveActions: stringArray(input.correctiveActions, "correctiveActions", {
+      min: 1,
+      maxItems: 50,
+      maxLength: 1000
+    }),
+    evidenceReferences: input.evidenceReferences === undefined
+      ? []
+      : stringArray(input.evidenceReferences, "evidenceReferences", {
+        maxItems: 20,
+        maxLength: 2048
+      })
+  };
+}
+
+function normalizeVerification(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw httpError(400, "A JSON object is required");
+  }
+  const allowedFields = new Set(["result", "comments", "evidenceReferences"]);
+  const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
+  if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
+
+  return {
+    result: enumField(input.result, "result", INCIDENT_VERIFICATION_RESULTS),
+    comments: stringField(input.comments, "comments", { max: 5000 }),
+    evidenceReferences: input.evidenceReferences === undefined
+      ? []
+      : stringArray(input.evidenceReferences, "evidenceReferences", {
+        maxItems: 20,
+        maxLength: 2048
+      })
   };
 }
 
@@ -183,85 +239,149 @@ function isSourceBugDuplicate(error) {
   );
 }
 
+function isActivityDuplicate(error) {
+  if (error?.code !== 11000) return false;
+  return Boolean(
+    error.keyPattern?.eventId ||
+    error.keyValue?.eventId ||
+    error.message?.includes("eventId_1")
+  );
+}
+
+function isVerificationDuplicate(error) {
+  return error?.code === 11000 &&
+    (error.keyPattern?.resolution ||
+      error.keyValue?.resolution ||
+      error.message?.includes("resolution_1"));
+}
+
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value).sort().map((key) => [key, stableValue(value[key])])
+  );
+}
+
+function hashValue(value) {
+  return createHash("sha256")
+    .update(JSON.stringify(stableValue(value)))
+    .digest("hex");
+}
+
+function withSession(query, session) {
+  return session && typeof query?.session === "function"
+    ? query.session(session)
+    : query;
+}
+
+async function executeMongoTransaction(Incident, operation) {
+  const session = await Incident.db.startSession();
+  let result;
+  try {
+    await session.withTransaction(
+      async () => {
+        result = await operation(session);
+      },
+      {
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" },
+        readPreference: "primary"
+      }
+    );
+    return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
 export function createIncidentService({
   Incident,
   IncidentCounter,
   IncidentActivity,
   IncidentTask,
   IncidentHandover,
+  IncidentResolution,
+  IncidentVerification,
   Bug,
   ContextPackage,
   User,
+  transactionRunner = (operation) => executeMongoTransaction(Incident, operation),
   idFactory
 }) {
-  async function nextIncidentId() {
+  async function nextIncidentId(session) {
     const filter = { _id: "incident" };
     const update = { $inc: { sequence: 1 } };
-    let counter;
-    try {
-      counter = await IncidentCounter.findOneAndUpdate(filter, update, {
-        upsert: true,
-        new: true,
-        setDefaultsOnInsert: true
-      });
-    } catch (error) {
-      if (error?.code !== 11000) throw error;
-      counter = await IncidentCounter.findOneAndUpdate(filter, update, { new: true });
-    }
+    const counter = await IncidentCounter.findOneAndUpdate(filter, update, {
+      new: true,
+      session
+    });
     if (!counter || !Number.isSafeInteger(counter.sequence) || counter.sequence < 1) {
       throw new Error("Unable to allocate an incident ID");
     }
     return `INC-${String(counter.sequence).padStart(4, "0")}`;
   }
 
-  async function recordActivity(incident, user, type, message, details = {}) {
-    return IncidentActivity.create({
+  async function recordActivity(
+    incident,
+    user,
+    type,
+    message,
+    details,
+    session,
+    eventId,
+    requestFingerprint
+  ) {
+    const [activity] = await IncidentActivity.create([{
+      eventId,
+      requestFingerprint,
       incident: incident._id,
       type,
       message,
       actor: user.id,
       actorName: user.name,
       details
-    });
+    }], { session });
+    return activity;
   }
 
-  async function getIncidentDocument(incidentId) {
+  async function getIncidentDocument(incidentId, session) {
     if (typeof incidentId !== "string" || incidentId.length > 32) {
       throw httpError(400, "incidentId is invalid");
     }
-    const incident = await Incident.findOne({ incidentId });
+    const incident = await withSession(Incident.findOne({ incidentId }), session);
     if (!incident) throw httpError(404, "Incident not found");
     return incident;
   }
 
-  async function canReadIncident(incident, user) {
+  async function canReadIncident(incident, user, session) {
     if (user.role === "admin" || user.role === "tester") return true;
     if (incident.reporter && idOf(incident.reporter) === user.id) return true;
     if (incident.owner && idOf(incident.owner) === user.id) return true;
     if (isIncidentResponder(incident, user.id)) return true;
     if (user.role === "developer" && incident.sourceBug) {
-      const sourceBug = await Bug.findById(incident.sourceBug);
+      const sourceBug = await withSession(Bug.findById(incident.sourceBug), session);
       return Boolean(sourceBug && idOf(sourceBug.assignee) === user.id);
     }
     return false;
   }
 
-  async function getReadableIncident(incidentId, user) {
-    const incident = await getIncidentDocument(incidentId);
-    if (!(await canReadIncident(incident, user))) {
+  async function getReadableIncident(incidentId, user, session) {
+    const incident = await getIncidentDocument(incidentId, session);
+    if (!(await canReadIncident(incident, user, session))) {
       throw httpError(404, "Incident not found");
     }
     return incident;
   }
 
-  async function requireReadableIncident(incident, user) {
-    if (!(await canReadIncident(incident, user))) {
+  async function requireReadableIncident(incident, user, session) {
+    if (!(await canReadIncident(incident, user, session))) {
       throw httpError(404, "Incident not found");
     }
   }
 
-  async function requireEligibleResponder(userId) {
-    const responder = await User.findById(userId);
+  async function requireEligibleResponder(userId, session) {
+    const responder = await withSession(User.findById(userId), session);
     if (!responder || responder.role !== "responder") {
       throw httpError(400, "Responder must be an existing user with the responder role");
     }
@@ -296,15 +416,15 @@ export function createIncidentService({
     return { $or: clauses };
   }
 
-  async function requireIncidentOperator(incident, user) {
-    await requireReadableIncident(incident, user);
+  async function requireIncidentOperator(incident, user, session) {
+    await requireReadableIncident(incident, user, session);
     if (!canOperateIncident(incident, user)) {
       throw httpError(403, "Only admins and assigned responders may update this incident");
     }
   }
 
-  async function requireResponderManager(incident, user) {
-    await requireReadableIncident(incident, user);
+  async function requireResponderManager(incident, user, session) {
+    await requireReadableIncident(incident, user, session);
     if (!canManageResponders(incident, user)) {
       throw httpError(403, "Only admins and the assigned incident owner may manage responders");
     }
@@ -312,91 +432,199 @@ export function createIncidentService({
 
   async function assertCanEscalate(bug, user) {
     if (user.role === "admin" || user.role === "tester") return;
-    if (user.role === "developer" && idOf(bug.assignee) === user.id) return;
+    if (user.role === "developer" && referenceId(bug.assignee) === user.id) return;
     throw httpError(404, "Source bug not found");
   }
 
-  return {
-    async create(input, user) {
-      const fields = normalizeIncident(input);
-      const incidentId = idFactory
-        ? `INC-${String(idFactory()).padStart(4, "0")}`
-        : await nextIncidentId();
-      const incident = new Incident({
-        ...fields,
-        incidentId,
-        status: "Open",
-        reporter: user.id,
-        reporterName: user.name,
-        responders: [],
-        owner: null,
-        ownerName: null
-      });
-      if (user.role === "responder") {
-        incident.responders.push({
-          user: user.id,
-          name: user.name,
-          assignedBy: user.id,
-          assignedByName: user.name,
-          assignedAt: new Date()
-        });
-        incident.owner = user.id;
-        incident.ownerName = user.name;
+  async function getOperationResult(activity, resultType, user, session) {
+    let query;
+    if (resultType === "incident") {
+      query = Incident.findById(activity.incident);
+    } else if (resultType === "task") {
+      query = IncidentTask.findById(activity.details.taskId);
+    } else if (resultType === "resolution") {
+      query = IncidentResolution.findById(activity.details.resolutionId);
+    } else if (resultType === "verification") {
+      query = IncidentVerification.findById(activity.details.verificationId);
+    } else {
+      query = IncidentHandover.findById(activity.details.handoverId);
+    }
+    const result = await withSession(query, session);
+    if (!result) throw new Error("The result of an idempotent operation no longer exists");
+    const incident = resultType === "incident"
+      ? result
+      : await withSession(Incident.findById(activity.incident), session);
+    if (!incident) throw new Error("The incident for an idempotent operation no longer exists");
+    await requireReadableIncident(incident, user, session);
+    return result;
+  }
+
+  async function runOperation({
+    user,
+    idempotencyKey,
+    scope,
+    input,
+    resultType,
+    operation
+  }) {
+    if (
+      idempotencyKey !== undefined &&
+      (typeof idempotencyKey !== "string" ||
+        idempotencyKey.trim().length === 0 ||
+        idempotencyKey.trim().length > 200)
+    ) {
+      throw httpError(400, "Idempotency-Key must contain between 1 and 200 characters");
+    }
+    const key = idempotencyKey?.trim();
+    const eventId = key
+      ? hashValue([user.id, scope, key])
+      : randomUUID();
+    const requestFingerprint = hashValue([scope, input]);
+
+    async function replay(session) {
+      const activity = await withSession(
+        IncidentActivity.findOne({ eventId }),
+        session
+      );
+      if (!activity) return null;
+      if (activity.requestFingerprint !== requestFingerprint) {
+        throw httpError(409, "Idempotency-Key was already used for a different request");
       }
-      await incident.save();
-      await recordActivity(incident, user, "created", "Incident created");
-      return incident;
+      return getOperationResult(activity, resultType, user, session);
+    }
+
+    try {
+      return await transactionRunner(async (session) => {
+        const existing = await replay(session);
+        if (existing) return existing;
+        return operation(session, eventId, requestFingerprint);
+      });
+    } catch (error) {
+      if (key && (isActivityDuplicate(error) || isVerificationDuplicate(error))) {
+        const existing = await replay();
+        if (existing) return existing;
+      }
+      if (isVerificationDuplicate(error)) {
+        throw httpError(409, "This resolution already has a verification record");
+      }
+      throw error;
+    }
+  }
+
+  return {
+    async create(input, user, idempotencyKey) {
+      const fields = normalizeIncident(input);
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: "incident:create",
+        input: fields,
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incidentId = idFactory
+            ? `INC-${String(idFactory()).padStart(4, "0")}`
+            : await nextIncidentId(session);
+          const incident = new Incident({
+            ...fields,
+            incidentId,
+            status: "Open",
+            reporter: user.id,
+            reporterName: user.name,
+            responders: [],
+            owner: null,
+            ownerName: null
+          });
+          if (user.role === "responder") {
+            incident.responders.push({
+              user: user.id,
+              name: user.name,
+              assignedBy: user.id,
+              assignedByName: user.name,
+              assignedAt: new Date()
+            });
+            incident.owner = user.id;
+            incident.ownerName = user.name;
+          }
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "created",
+            "Incident created",
+            {},
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
+      });
     },
 
-    async escalate(bugId, input, user) {
+    async escalate(bugId, input, user, idempotencyKey) {
       if (typeof bugId !== "string" || bugId.length > 100) {
         throw httpError(400, "bugId is invalid");
       }
       const fields = normalizeIncident(input);
-      const bug = await Bug.findOne({ bugId });
-      if (!bug) throw httpError(404, "Source bug not found");
-      await assertCanEscalate(bug, user);
-
-      const context = await ContextPackage.findOne({ bug: bug._id });
-      if (!context) throw httpError(404, "Context package not found");
-      const completeness = getContextCompleteness(context);
-      if (!completeness.complete) {
-        throw httpError(400, "Context package is incomplete", completeness);
-      }
-      if (!context.ready) {
-        throw httpError(400, "Context package must be marked ready before escalation");
-      }
-
-      const incident = new Incident({
-        ...fields,
-        incidentId: await nextIncidentId(),
-        status: "Open",
-        reporter: user.id,
-        reporterName: user.name,
-        responders: [],
-        owner: null,
-        ownerName: null,
-        sourceBug: bug._id,
-        sourceBugId: bug.bugId,
-        contextPackage: context._id,
-        contextSnapshot: contextSnapshotFrom(bug, context)
-      });
-      try {
-        await incident.save();
-      } catch (error) {
-        if (isSourceBugDuplicate(error)) {
-          throw httpError(409, "This bug has already been escalated to an incident");
-        }
-        throw error;
-      }
-      await recordActivity(
-        incident,
+      return runOperation({
         user,
-        "escalated",
-        `Escalated from ${bug.bugId}`,
-        { sourceBugId: bug.bugId, contextPackageId: idOf(context) }
-      );
-      return incident;
+        idempotencyKey,
+        scope: `incident:escalate:${bugId}`,
+        input: fields,
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const bug = await withSession(Bug.findOne({ bugId }), session);
+          if (!bug) throw httpError(404, "Source bug not found");
+          await assertCanEscalate(bug, user);
+
+          const context = await withSession(
+            ContextPackage.findOne({ bug: bug._id }),
+            session
+          );
+          if (!context) throw httpError(404, "Context package not found");
+          const completeness = getContextCompleteness(context);
+          if (!completeness.complete) {
+            throw httpError(400, "Context package is incomplete", completeness);
+          }
+          if (!context.ready) {
+            throw httpError(400, "Context package must be marked ready before escalation");
+          }
+
+          const incident = new Incident({
+            ...fields,
+            incidentId: await nextIncidentId(session),
+            status: "Open",
+            reporter: user.id,
+            reporterName: user.name,
+            responders: [],
+            owner: null,
+            ownerName: null,
+            sourceBug: bug._id,
+            sourceBugId: bug.bugId,
+            contextPackage: context._id,
+            contextSnapshot: contextSnapshotFrom(bug, context)
+          });
+          try {
+            await incident.save({ session });
+          } catch (error) {
+            if (isSourceBugDuplicate(error)) {
+              throw httpError(409, "This bug has already been escalated to an incident");
+            }
+            throw error;
+          }
+          await recordActivity(
+            incident,
+            user,
+            "escalated",
+            `Escalated from ${bug.bugId}`,
+            { sourceBugId: bug.bugId, contextPackageId: idOf(context) },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
+      });
     },
 
     async getBySourceBug(bugId, user) {
@@ -472,58 +700,266 @@ export function createIncidentService({
       return getReadableIncident(incidentId, user);
     },
 
-    async changeStatus(incidentId, status, user) {
+    async changeStatus(incidentId, status, user, idempotencyKey) {
       enumField(status, "status", INCIDENT_STATUSES);
-      const incident = await getIncidentDocument(incidentId);
-      await requireIncidentOperator(incident, user);
-      const previousStatus = incident.status;
-      if (!normalTransitions[previousStatus]?.includes(status)) {
-        throw httpError(400, `Cannot transition incident from ${previousStatus} to ${status}`);
-      }
-      incident.status = status;
-      await incident.save();
-      await recordActivity(incident, user, "status_changed", `Status changed from ${previousStatus} to ${status}`, {
-        from: previousStatus,
-        to: status
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:status:${incidentId}`,
+        input: { status },
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireIncidentOperator(incident, user, session);
+          const previousStatus = incident.status;
+          if (!normalTransitions[previousStatus]?.includes(status)) {
+            throw httpError(400, `Cannot transition incident from ${previousStatus} to ${status}`);
+          }
+          if (
+            previousStatus === "Investigating" &&
+            status === "Mitigated" &&
+            incident.investigationUpdateRequired
+          ) {
+            throw httpError(400, "A fresh investigation update is required before mitigation");
+          }
+          if (previousStatus === "Resolved" && status === "Closed") {
+            const verification = incident.activeVerification
+              ? await withSession(
+                IncidentVerification.findOne({
+                  _id: incident.activeVerification,
+                  incident: incident._id
+                }),
+                session
+              )
+              : null;
+            if (
+              !incident.activeResolution ||
+              !verification ||
+              verification.result !== "Pass" ||
+              referenceId(verification.resolution) !== referenceId(incident.activeResolution)
+            ) {
+              throw httpError(400, "A passing QA verification for the active resolution is required to close this incident");
+            }
+          }
+          incident.status = status;
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "status_changed",
+            `Status changed from ${previousStatus} to ${status}`,
+            { from: previousStatus, to: status },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
       });
-      return incident;
     },
 
-    async reopen(incidentId, reason, user) {
+    async resolutions(incidentId, user) {
+      const incident = await getReadableIncident(incidentId, user);
+      const [resolutions, verifications] = await Promise.all([
+        IncidentResolution.find({ incident: incident._id }).sort({ createdAt: -1 }),
+        IncidentVerification.find({ incident: incident._id }).sort({ createdAt: -1 })
+      ]);
+      return { resolutions, verifications };
+    },
+
+    async createResolution(incidentId, input, user, idempotencyKey) {
+      const fields = normalizeResolution(input);
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:resolution:create:${incidentId}`,
+        input: fields,
+        resultType: "resolution",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireIncidentOperator(incident, user, session);
+          if (incident.status !== "Mitigated") {
+            throw httpError(400, "Incident must be Mitigated before submitting a resolution");
+          }
+          if (incident.activeResolution || incident.activeVerification) {
+            throw httpError(409, "An active resolution cycle already exists");
+          }
+
+          const [resolution] = await IncidentResolution.create([{
+            incident: incident._id,
+            resolver: user.id,
+            resolverName: user.name,
+            ...fields
+          }], { session });
+          incident.status = "Resolved";
+          incident.activeResolution = resolution._id;
+          incident.activeVerification = null;
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "resolution_submitted",
+            "Resolution submitted for independent QA verification",
+            {
+              resolutionId: idOf(resolution),
+              from: "Mitigated",
+              to: "Resolved"
+            },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return resolution;
+        }
+      });
+    },
+
+    async createVerification(incidentId, resolutionId, input, user, idempotencyKey) {
+      if (typeof resolutionId !== "string" || !objectIdPattern.test(resolutionId)) {
+        throw httpError(400, "resolutionId must be a valid ID");
+      }
+      const fields = normalizeVerification(input);
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:verification:create:${incidentId}:${resolutionId}`,
+        input: fields,
+        resultType: "verification",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireReadableIncident(incident, user, session);
+          if (!["admin", "tester"].includes(user.role)) {
+            throw httpError(403, "Only testers and admins may verify an incident resolution");
+          }
+          if (
+            incident.status !== "Resolved" ||
+            referenceId(incident.activeResolution) !== resolutionId ||
+            incident.activeVerification
+          ) {
+            throw httpError(409, "Only the active unverified resolution can be verified");
+          }
+          const resolution = await withSession(
+            IncidentResolution.findOne({ _id: resolutionId, incident: incident._id }),
+            session
+          );
+          if (!resolution) throw httpError(404, "Incident resolution not found");
+          if (referenceId(resolution.resolver) === user.id) {
+            throw httpError(403, "A resolver cannot verify their own resolution");
+          }
+          const existingVerification = await withSession(
+            IncidentVerification.findOne({ resolution: resolution._id }),
+            session
+          );
+          if (existingVerification) {
+            throw httpError(409, "This resolution already has a verification record");
+          }
+
+          const [verification] = await IncidentVerification.create([{
+            incident: incident._id,
+            resolution: resolution._id,
+            verifier: user.id,
+            verifierName: user.name,
+            ...fields
+          }], { session });
+          const failed = fields.result === "Fail";
+          if (failed) {
+            incident.status = "Investigating";
+            incident.activeResolution = null;
+            incident.activeVerification = null;
+            incident.investigationUpdateRequired = true;
+          } else {
+            incident.activeVerification = verification._id;
+            incident.investigationUpdateRequired = false;
+          }
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            failed ? "verification_failed" : "verification_passed",
+            failed
+              ? "QA verification failed; incident returned to investigation"
+              : "QA verification passed",
+            {
+              resolutionId: idOf(resolution),
+              verificationId: idOf(verification),
+              result: fields.result,
+              ...(failed ? { from: "Resolved", to: "Investigating" } : {})
+            },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return verification;
+        }
+      });
+    },
+
+    async reopen(incidentId, reason, user, idempotencyKey) {
       const cleanReason = stringField(reason, "reason", { max: 2000 });
-      const incident = await getIncidentDocument(incidentId);
-      await requireReadableIncident(incident, user);
-      if (user.role !== "admin" && idOf(incident.owner) !== user.id) {
-        throw httpError(403, "Only an admin or the incident owner may reopen this incident");
-      }
-      const previousStatus = incident.status;
-      if (!reopenableStatuses.has(previousStatus)) {
-        throw httpError(400, `Cannot reopen an incident from ${previousStatus}`);
-      }
-      incident.status = "Investigating";
-      await incident.save();
-      await recordActivity(
-        incident,
+      return runOperation({
         user,
-        "reopened",
-        `Incident reopened from ${previousStatus}: ${cleanReason}`,
-        { from: previousStatus, to: "Investigating", reason: cleanReason }
-      );
-      return incident;
+        idempotencyKey,
+        scope: `incident:reopen:${incidentId}`,
+        input: { reason: cleanReason },
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireReadableIncident(incident, user, session);
+          if (user.role !== "admin" && idOf(incident.owner) !== user.id) {
+            throw httpError(403, "Only an admin or the incident owner may reopen this incident");
+          }
+          const previousStatus = incident.status;
+          if (!reopenableStatuses.has(previousStatus)) {
+            throw httpError(400, `Cannot reopen an incident from ${previousStatus}`);
+          }
+          incident.status = "Investigating";
+          incident.activeResolution = null;
+          incident.activeVerification = null;
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "reopened",
+            `Incident reopened from ${previousStatus}: ${cleanReason}`,
+            { from: previousStatus, to: "Investigating", reason: cleanReason },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
+      });
     },
 
-    async addInvestigationUpdate(incidentId, body, user) {
+    async addInvestigationUpdate(incidentId, body, user, idempotencyKey) {
       const update = stringField(body, "update", { max: 5000 });
-      const incident = await getIncidentDocument(incidentId);
-      await requireIncidentOperator(incident, user);
-      await recordActivity(
-        incident,
+      return runOperation({
         user,
-        "investigation_updated",
-        update,
-        { body: update }
-      );
-      return incident;
+        idempotencyKey,
+        scope: `incident:update:${incidentId}`,
+        input: { update },
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireIncidentOperator(incident, user, session);
+          const clearsInvestigationGate = incident.investigationUpdateRequired;
+          if (clearsInvestigationGate) {
+            incident.investigationUpdateRequired = false;
+            await incident.save({ session });
+          }
+          await recordActivity(
+            incident,
+            user,
+            "investigation_updated",
+            update,
+            { body: update },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
+      });
     },
 
     async listEligibleResponders(incidentId, user) {
@@ -532,74 +968,125 @@ export function createIncidentService({
       return User.find({ role: "responder" }).select("name email role").sort({ name: 1 });
     },
 
-    async addResponder(incidentId, responderId, user) {
+    async addResponder(incidentId, responderId, user, idempotencyKey) {
       const cleanId = normalizeId(responderId, "responderId");
-      const incident = await getIncidentDocument(incidentId);
-      await requireResponderManager(incident, user);
-      if (isIncidentResponder(incident, cleanId)) {
-        throw httpError(409, "Responder is already assigned to this incident");
-      }
-      const responder = await requireEligibleResponder(cleanId);
-      incident.responders.push({
-        user: cleanId,
-        name: responder.name,
-        assignedBy: user.id,
-        assignedByName: user.name,
-        assignedAt: new Date()
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:responder:add:${incidentId}`,
+        input: { responderId: cleanId },
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireResponderManager(incident, user, session);
+          if (isIncidentResponder(incident, cleanId)) {
+            throw httpError(409, "Responder is already assigned to this incident");
+          }
+          const responder = await requireEligibleResponder(cleanId, session);
+          incident.responders.push({
+            user: cleanId,
+            name: responder.name,
+            assignedBy: user.id,
+            assignedByName: user.name,
+            assignedAt: new Date()
+          });
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "responder_assigned",
+            `Assigned responder ${responder.name}`,
+            { responderId: cleanId, responderName: responder.name },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
       });
-      await incident.save();
-      await recordActivity(incident, user, "responder_assigned", `Assigned responder ${responder.name}`, {
-        responderId: cleanId,
-        responderName: responder.name
-      });
-      return incident;
     },
 
-    async removeResponder(incidentId, responderId, user) {
+    async removeResponder(incidentId, responderId, user, idempotencyKey) {
       const cleanId = normalizeId(responderId, "responderId");
-      const incident = await getIncidentDocument(incidentId);
-      await requireResponderManager(incident, user);
-      if (!isIncidentResponder(incident, cleanId)) {
-        throw httpError(404, "Responder is not assigned to this incident");
-      }
-      if (idOf(incident.owner) === cleanId) {
-        throw httpError(409, "Transfer incident ownership before removing its owner");
-      }
-      const responder = incident.responders.find((entry) => idOf(entry.user) === cleanId);
-      incident.responders = incident.responders.filter((entry) => idOf(entry.user) !== cleanId);
-      await incident.save();
-      await recordActivity(incident, user, "responder_removed", `Removed responder ${responder.name}`, {
-        responderId: cleanId,
-        responderName: responder.name
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:responder:remove:${incidentId}`,
+        input: { responderId: cleanId },
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireResponderManager(incident, user, session);
+          if (!isIncidentResponder(incident, cleanId)) {
+            throw httpError(404, "Responder is not assigned to this incident");
+          }
+          if (idOf(incident.owner) === cleanId) {
+            throw httpError(409, "Transfer incident ownership before removing its owner");
+          }
+          const responder = incident.responders.find((entry) => idOf(entry.user) === cleanId);
+          incident.responders = incident.responders.filter((entry) => idOf(entry.user) !== cleanId);
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "responder_removed",
+            `Removed responder ${responder.name}`,
+            { responderId: cleanId, responderName: responder.name },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
       });
-      return incident;
     },
 
-    async changeOwner(incidentId, responderId, user) {
-      const incident = await getIncidentDocument(incidentId);
-      await requireResponderManager(incident, user);
-      if (responderId === null && user.role === "admin") {
-        const previousOwner = incident.ownerName;
-        incident.owner = null;
-        incident.ownerName = null;
-        await incident.save();
-        await recordActivity(incident, user, "owner_changed", "Incident owner cleared", {
-          from: previousOwner,
-          to: null
-        });
-        return incident;
-      }
-      const cleanId = normalizeId(responderId, "responderId");
-      const responder = await requireAssignedResponder(incident, cleanId);
-      const previousOwner = incident.ownerName ?? null;
-      incident.owner = cleanId;
-      incident.ownerName = responder.name;
-      await incident.save();
-      await recordActivity(incident, user, "owner_changed", `Incident owner changed to ${responder.name}`, {
-        from: previousOwner,
-        to: responder.name
+    async changeOwner(incidentId, responderId, user, idempotencyKey) {
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:owner:${incidentId}`,
+        input: { responderId },
+        resultType: "incident",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireResponderManager(incident, user, session);
+          if (responderId === null && user.role === "admin") {
+            const previousOwner = incident.ownerName;
+            incident.owner = null;
+            incident.ownerName = null;
+            await incident.save({ session });
+            await recordActivity(
+              incident,
+              user,
+              "owner_changed",
+              "Incident owner cleared",
+              { from: previousOwner, to: null },
+              session,
+              eventId,
+              requestFingerprint
+            );
+            return incident;
+          }
+          const cleanId = normalizeId(responderId, "responderId");
+          const responder = await requireAssignedResponder(incident, cleanId);
+          const previousOwner = incident.ownerName ?? null;
+          incident.owner = cleanId;
+          incident.ownerName = responder.name;
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "owner_changed",
+            `Incident owner changed to ${responder.name}`,
+            { from: previousOwner, to: responder.name },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return incident;
+        }
       });
-      return incident;
     },
 
     async listTasks(incidentId, user) {
@@ -607,91 +1094,127 @@ export function createIncidentService({
       return IncidentTask.find({ incident: incident._id }).sort({ createdAt: -1 });
     },
 
-    async createTask(incidentId, input, user) {
-      const incident = await getIncidentDocument(incidentId);
-      await requireIncidentOperator(incident, user);
-      if (!input || typeof input !== "object" || Array.isArray(input)) {
-        throw httpError(400, "A JSON object is required");
-      }
-      const allowedFields = new Set(["title", "description", "assigneeId"]);
-      const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
-      if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
-      if (!("title" in input)) throw httpError(400, "title is required");
-      const title = stringField(input.title, "title", { max: 200 });
-      const description = input.description === undefined
-        ? ""
-        : stringField(input.description, "description", { min: 0, max: 5000 });
-      let assignee = null;
-      if (input.assigneeId !== undefined && input.assigneeId !== null && input.assigneeId !== "") {
-        const assigneeId = normalizeId(input.assigneeId, "assigneeId");
-        await requireAssignedResponder(incident, assigneeId);
-        assignee = await requireEligibleResponder(assigneeId);
-      }
-      const task = await IncidentTask.create({
-        incident: incident._id,
-        title,
-        description,
-        status: "pending",
-        assignee: assignee ? idOf(assignee) : null,
-        assigneeName: assignee?.name ?? null,
-        assignedAt: assignee ? new Date() : null,
-        createdBy: user.id,
-        createdByName: user.name,
-        completedAt: null
+    async createTask(incidentId, input, user, idempotencyKey) {
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:task:create:${incidentId}`,
+        input,
+        resultType: "task",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireIncidentOperator(incident, user, session);
+          if (!input || typeof input !== "object" || Array.isArray(input)) {
+            throw httpError(400, "A JSON object is required");
+          }
+          const allowedFields = new Set(["title", "description", "assigneeId"]);
+          const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
+          if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
+          if (!("title" in input)) throw httpError(400, "title is required");
+          const title = stringField(input.title, "title", { max: 200 });
+          const description = input.description === undefined
+            ? ""
+            : stringField(input.description, "description", { min: 0, max: 5000 });
+          let assignee = null;
+          if (input.assigneeId !== undefined && input.assigneeId !== null && input.assigneeId !== "") {
+            const assigneeId = normalizeId(input.assigneeId, "assigneeId");
+            await requireAssignedResponder(incident, assigneeId);
+            assignee = await requireEligibleResponder(assigneeId, session);
+          }
+          const [task] = await IncidentTask.create([{
+            incident: incident._id,
+            title,
+            description,
+            status: "pending",
+            assignee: assignee ? idOf(assignee) : null,
+            assigneeName: assignee?.name ?? null,
+            assignedAt: assignee ? new Date() : null,
+            createdBy: user.id,
+            createdByName: user.name,
+            completedAt: null
+          }], { session });
+          await recordActivity(
+            incident,
+            user,
+            "task_created",
+            `Investigation task created: ${title}`,
+            { taskId: idOf(task), title },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return task;
+        }
       });
-      await recordActivity(incident, user, "task_created", `Investigation task created: ${title}`, {
-        taskId: idOf(task),
-        title
-      });
-      return task;
     },
 
-    async updateTask(incidentId, taskId, input, user) {
-      const incident = await getIncidentDocument(incidentId);
-      await requireIncidentOperator(incident, user);
-      if (typeof taskId !== "string" || !objectIdPattern.test(taskId)) {
-        throw httpError(400, "taskId must be a valid ID");
-      }
-      if (!input || typeof input !== "object" || Array.isArray(input)) {
-        throw httpError(400, "A JSON object is required");
-      }
-      const allowedFields = new Set(["title", "description", "status", "assigneeId"]);
-      const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
-      if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
-      if (!Object.keys(input).length) throw httpError(400, "At least one task field is required");
-      const task = await IncidentTask.findOne({ _id: taskId, incident: incident._id });
-      if (!task) throw httpError(404, "Investigation task not found");
+    async updateTask(incidentId, taskId, input, user, idempotencyKey) {
+      return runOperation({
+        user,
+        idempotencyKey,
+        scope: `incident:task:update:${incidentId}:${taskId}`,
+        input,
+        resultType: "task",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireIncidentOperator(incident, user, session);
+          if (typeof taskId !== "string" || !objectIdPattern.test(taskId)) {
+            throw httpError(400, "taskId must be a valid ID");
+          }
+          if (!input || typeof input !== "object" || Array.isArray(input)) {
+            throw httpError(400, "A JSON object is required");
+          }
+          const allowedFields = new Set(["title", "description", "status", "assigneeId"]);
+          const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
+          if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
+          if (!Object.keys(input).length) throw httpError(400, "At least one task field is required");
+          const task = await withSession(
+            IncidentTask.findOne({ _id: taskId, incident: incident._id }),
+            session
+          );
+          if (!task) throw httpError(404, "Investigation task not found");
 
-      if ("title" in input) task.title = stringField(input.title, "title", { max: 200 });
-      if ("description" in input) {
-        task.description = stringField(input.description, "description", { min: 0, max: 5000 });
-      }
-      if ("status" in input) {
-        task.status = enumField(input.status, "status", INVESTIGATION_TASK_STATUSES);
-        task.completedAt = task.status === "completed" ? new Date() : null;
-      }
-      if ("assigneeId" in input) {
-        if (input.assigneeId === null || input.assigneeId === "") {
-          task.assignee = null;
-          task.assigneeName = null;
-          task.assignedAt = null;
-        } else {
-          const assigneeId = normalizeId(input.assigneeId, "assigneeId");
-          await requireAssignedResponder(incident, assigneeId);
-          const assignee = await requireEligibleResponder(assigneeId);
-          task.assignee = assigneeId;
-          task.assigneeName = assignee.name;
-          task.assignedAt = new Date();
+          if ("title" in input) task.title = stringField(input.title, "title", { max: 200 });
+          if ("description" in input) {
+            task.description = stringField(input.description, "description", { min: 0, max: 5000 });
+          }
+          if ("status" in input) {
+            task.status = enumField(input.status, "status", INVESTIGATION_TASK_STATUSES);
+            task.completedAt = task.status === "completed" ? new Date() : null;
+          }
+          if ("assigneeId" in input) {
+            if (input.assigneeId === null || input.assigneeId === "") {
+              task.assignee = null;
+              task.assigneeName = null;
+              task.assignedAt = null;
+            } else {
+              const assigneeId = normalizeId(input.assigneeId, "assigneeId");
+              await requireAssignedResponder(incident, assigneeId);
+              const assignee = await requireEligibleResponder(assigneeId, session);
+              task.assignee = assigneeId;
+              task.assigneeName = assignee.name;
+              task.assignedAt = new Date();
+            }
+          }
+          await task.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "task_updated",
+            `Investigation task updated: ${task.title}`,
+            {
+              taskId: idOf(task),
+              title: task.title,
+              status: task.status,
+              assigneeName: task.assigneeName
+            },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return task;
         }
-      }
-      await task.save();
-      await recordActivity(incident, user, "task_updated", `Investigation task updated: ${task.title}`, {
-        taskId: idOf(task),
-        title: task.title,
-        status: task.status,
-        assigneeName: task.assigneeName
       });
-      return task;
     },
 
     async timeline(incidentId, query, user) {
@@ -717,65 +1240,77 @@ export function createIncidentService({
       return IncidentHandover.find({ incident: incident._id }).sort({ createdAt: -1 });
     },
 
-    async createHandover(incidentId, input, user) {
-      const incident = await getIncidentDocument(incidentId);
-      await requireReadableIncident(incident, user);
-      if (user.role !== "admin" && idOf(incident.owner) !== user.id) {
-        throw httpError(403, "Only an admin or the incident owner may create a handover");
-      }
-      if (!input || typeof input !== "object" || Array.isArray(input)) {
-        throw httpError(400, "A JSON object is required");
-      }
-      const allowedFields = new Set([
-        "outgoingResponderId",
-        "incomingResponderId",
-        "summary",
-        "currentState",
-        "risks",
-        "nextSteps"
-      ]);
-      const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
-      if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
-      const outgoingId = user.role === "admin"
-        ? normalizeId(input.outgoingResponderId, "outgoingResponderId")
-        : user.id;
-      const incomingId = normalizeId(input.incomingResponderId, "incomingResponderId");
-      if (outgoingId === incomingId) {
-        throw httpError(400, "Outgoing and incoming responders must be different users");
-      }
-      const outgoing = await requireAssignedResponder(incident, outgoingId);
-      const incoming = await requireAssignedResponder(incident, incomingId);
-      const handover = await IncidentHandover.create({
-        incident: incident._id,
-        outgoingResponder: outgoingId,
-        outgoingResponderName: outgoing.name,
-        incomingResponder: incomingId,
-        incomingResponderName: incoming.name,
-        summary: stringField(input.summary, "summary", { max: 5000 }),
-        currentState: stringField(input.currentState, "currentState", { max: 5000 }),
-        risks: normalizeStringList(input.risks, "risks"),
-        nextSteps: normalizeStringList(input.nextSteps, "nextSteps"),
-        createdBy: user.id,
-        createdByName: user.name
-      });
-      const previousOwner = incident.ownerName ?? null;
-      incident.owner = incomingId;
-      incident.ownerName = incoming.name;
-      await incident.save();
-      await recordActivity(
-        incident,
+    async createHandover(incidentId, input, user, idempotencyKey) {
+      return runOperation({
         user,
-        "handover",
-        `Handover from ${outgoing.name} to ${incoming.name}`,
-        {
-          handoverId: idOf(handover),
-          outgoingResponderId: outgoingId,
-          incomingResponderId: incomingId,
-          previousOwner,
-          nextSteps: handover.nextSteps
+        idempotencyKey,
+        scope: `incident:handover:create:${incidentId}`,
+        input,
+        resultType: "handover",
+        operation: async (session, eventId, requestFingerprint) => {
+          const incident = await getIncidentDocument(incidentId, session);
+          await requireReadableIncident(incident, user, session);
+          if (user.role !== "admin" && idOf(incident.owner) !== user.id) {
+            throw httpError(403, "Only an admin or the incident owner may create a handover");
+          }
+          if (!input || typeof input !== "object" || Array.isArray(input)) {
+            throw httpError(400, "A JSON object is required");
+          }
+          const allowedFields = new Set([
+            "outgoingResponderId",
+            "incomingResponderId",
+            "summary",
+            "currentState",
+            "risks",
+            "nextSteps"
+          ]);
+          const unsupportedField = Object.keys(input).find((key) => !allowedFields.has(key));
+          if (unsupportedField) throw httpError(400, `Unsupported field: ${unsupportedField}`);
+          const outgoingId = user.role === "admin"
+            ? normalizeId(input.outgoingResponderId, "outgoingResponderId")
+            : user.id;
+          const incomingId = normalizeId(input.incomingResponderId, "incomingResponderId");
+          if (outgoingId === incomingId) {
+            throw httpError(400, "Outgoing and incoming responders must be different users");
+          }
+          const outgoing = await requireAssignedResponder(incident, outgoingId);
+          const incoming = await requireAssignedResponder(incident, incomingId);
+          const [handover] = await IncidentHandover.create([{
+            incident: incident._id,
+            outgoingResponder: outgoingId,
+            outgoingResponderName: outgoing.name,
+            incomingResponder: incomingId,
+            incomingResponderName: incoming.name,
+            summary: stringField(input.summary, "summary", { max: 5000 }),
+            currentState: stringField(input.currentState, "currentState", { max: 5000 }),
+            risks: normalizeStringList(input.risks, "risks"),
+            nextSteps: normalizeStringList(input.nextSteps, "nextSteps"),
+            createdBy: user.id,
+            createdByName: user.name
+          }], { session });
+          const previousOwner = incident.ownerName ?? null;
+          incident.owner = incomingId;
+          incident.ownerName = incoming.name;
+          await incident.save({ session });
+          await recordActivity(
+            incident,
+            user,
+            "handover",
+            `Handover from ${outgoing.name} to ${incoming.name}`,
+            {
+              handoverId: idOf(handover),
+              outgoingResponderId: outgoingId,
+              incomingResponderId: incomingId,
+              previousOwner,
+              nextSteps: handover.nextSteps
+            },
+            session,
+            eventId,
+            requestFingerprint
+          );
+          return handover;
         }
-      );
-      return handover;
+      });
     }
   };
 }

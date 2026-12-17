@@ -16,6 +16,7 @@ const ids = {
   responder: "500000000000000000000005"
 };
 let nextContextId = 1;
+let nextBugMongoId = 9;
 
 class FakeContextPackage {
   constructor(values) {
@@ -42,8 +43,20 @@ class FakeContextPackage {
 }
 
 class FakeBug {
+  constructor(values) {
+    Object.assign(this, values);
+    this._id = String(nextBugMongoId++).padStart(24, "0");
+    this.createdAt = new Date();
+    this.updatedAt = this.createdAt;
+  }
+
   static async findOne({ bugId }) {
     return bugs.get(bugId) ?? null;
+  }
+
+  async save() {
+    bugs.set(this.bugId, this);
+    return this;
   }
 }
 
@@ -55,6 +68,7 @@ class FakeUser {
 
 let server;
 let baseUrl;
+let bugBaseUrl;
 
 before(async () => {
   for (const [key, role] of Object.entries({
@@ -81,12 +95,14 @@ before(async () => {
   }).listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}/api/context-packages/bugs`;
+  bugBaseUrl = `http://127.0.0.1:${server.address().port}/api/bugs`;
 });
 
 beforeEach(() => {
   contexts.clear();
   bugs.clear();
   nextContextId = 1;
+  nextBugMongoId = 9;
   bugs.set("BUG-CCE-1", {
     _id: "600000000000000000000006",
     bugId: "BUG-CCE-1",
@@ -151,6 +167,17 @@ async function request(path, { user = "tester", method = "GET", body } = {}) {
   });
 }
 
+async function requestBug(path, { user = "developer", method = "GET", body } = {}) {
+  return fetch(`${bugBaseUrl}${path}`, {
+    method,
+    headers: {
+      ...(user ? authHeaders(people.get(user)) : {}),
+      ...(body === undefined ? {} : { "content-type": "application/json" })
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+}
+
 async function createContext() {
   const response = await request("/BUG-CCE-1", { method: "POST" });
   assert.equal(response.status, 201);
@@ -190,6 +217,55 @@ test("creation snapshots BugTrail source fields, evidence, investigation notes a
   assert.equal(context.investigationNotes[0].body, "Failure begins after 60 seconds.");
   assert.equal(context.relevantActivity[0].type, "assigned");
   assert.equal(context.ready, false);
+});
+
+test("a bug reporter can create and read context by its generated BUG ID without gaining edit access", async () => {
+  const bugResponse = await requestBug("", {
+    user: "developer",
+    method: "POST",
+    body: {
+      title: "Generated identifier context test",
+      description: "A report created by its developer reporter.",
+      reproductionSteps: ["Open the report"],
+      expectedResult: "The report loads.",
+      actualResult: "The report loads.",
+      severity: "Medium",
+      priority: "P2"
+    }
+  });
+  assert.equal(bugResponse.status, 201);
+  const { bug } = await bugResponse.json();
+  assert.match(
+    bug.bugId,
+    /^BUG-[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}$/
+  );
+  assert.equal(bug.assignee, null);
+
+  const detail = await requestBug(`/${encodeURIComponent(bug.bugId)}`, {
+    user: "developer"
+  });
+  assert.equal(detail.status, 200);
+
+  const created = await request(`/${encodeURIComponent(bug.bugId)}`, {
+    user: "developer",
+    method: "POST"
+  });
+  assert.equal(created.status, 201);
+  const { contextPackage } = await created.json();
+  assert.equal(contextPackage.bug, bug._id);
+  assert.equal(contextPackage.source.bugId, bug.bugId);
+
+  const retrieved = await request(`/${encodeURIComponent(bug.bugId)}`, {
+    user: "developer"
+  });
+  assert.equal(retrieved.status, 200);
+
+  const update = await request(`/${encodeURIComponent(bug.bugId)}`, {
+    user: "developer",
+    method: "PATCH",
+    body: { pendingTasks: ["Attempt unauthorized context edit"] }
+  });
+  assert.equal(update.status, 404);
 });
 
 test("Context Packages require authentication and enforce bug ownership", async () => {
@@ -278,6 +354,31 @@ test("users can complete package context, mark ready, and later unset readiness"
     body: { ready: false }
   });
   assert.equal((await unset.json()).contextPackage.ready, false);
+
+  const readyAgain = await request("/BUG-CCE-1", {
+    method: "PATCH",
+    body: { ready: true }
+  });
+  assert.equal((await readyAgain.json()).contextPackage.ready, true);
+
+  const incomplete = await request("/BUG-CCE-1", {
+    method: "PATCH",
+    body: { pendingTasks: [] }
+  });
+  const incompletePackage = (await incomplete.json()).contextPackage;
+  assert.equal(incomplete.status, 200);
+  assert.equal(incompletePackage.ready, false);
+  assert.equal(incompletePackage.readyAt, null);
+  assert.equal(incompletePackage.readyBy, null);
+
+  const validationAfterEdit = await request("/BUG-CCE-1/validate");
+  assert.deepEqual((await validationAfterEdit.json()).missingFields, ["pendingTasks"]);
+
+  const cannotReReady = await request("/BUG-CCE-1", {
+    method: "PATCH",
+    body: { ready: true }
+  });
+  assert.equal(cannotReReady.status, 400);
 });
 
 test("context edits reject unsupported fields and invalid arrays", async () => {
@@ -287,6 +388,12 @@ test("context edits reject unsupported fields and invalid arrays", async () => {
     body: { source: { title: "Forged source" } }
   });
   assert.equal(callerSource.status, 400);
+
+  const forgedAssignee = await request("/BUG-CCE-1", {
+    method: "PATCH",
+    body: { source: { assignee: ids.admin, assigneeName: "admin" } }
+  });
+  assert.equal(forgedAssignee.status, 400);
 
   const blankEvidence = await request("/BUG-CCE-1", {
     method: "PATCH",
@@ -299,6 +406,35 @@ test("context edits reject unsupported fields and invalid arrays", async () => {
     body: { investigationNotes: [{ body: "forged", author: ids.admin }] }
   });
   assert.equal(forgedNoteAuthor.status, 400);
+});
+
+test("Context Package source fields remain immutable except for assignment metadata", () => {
+  for (const field of [
+    "bugId",
+    "title",
+    "description",
+    "reproductionSteps",
+    "expectedResult",
+    "actualResult",
+    "reporter",
+    "reporterName",
+    "bugCreatedAt",
+    "bugUpdatedAt"
+  ]) {
+    assert.equal(
+      MongooseContextPackage.schema.path(`source.${field}`).options.immutable,
+      true,
+      `${field} must remain immutable`
+    );
+  }
+  assert.notEqual(
+    MongooseContextPackage.schema.path("source.assignee").options.immutable,
+    true
+  );
+  assert.notEqual(
+    MongooseContextPackage.schema.path("source.assigneeName").options.immutable,
+    true
+  );
 });
 
 test("context retrieval requires an existing package and enforces source-bug access", async () => {

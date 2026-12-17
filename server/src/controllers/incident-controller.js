@@ -3,7 +3,11 @@ export function createIncidentController({ service }) {
     async create(request, response, next) {
       try {
         response.status(201).json({
-          incident: await service.create(request.body, request.user)
+          incident: await service.create(
+            request.body,
+            request.user,
+            request.get("Idempotency-Key")
+          )
         });
       } catch (error) {
         next(error);
@@ -16,7 +20,8 @@ export function createIncidentController({ service }) {
           incident: await service.escalate(
             request.params.bugId,
             request.body,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -58,7 +63,8 @@ export function createIncidentController({ service }) {
           incident: await service.changeStatus(
             request.params.incidentId,
             request.body?.status,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -72,7 +78,8 @@ export function createIncidentController({ service }) {
           incident: await service.reopen(
             request.params.incidentId,
             request.body?.reason,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -86,7 +93,8 @@ export function createIncidentController({ service }) {
           incident: await service.addInvestigationUpdate(
             request.params.incidentId,
             request.body?.body,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -113,7 +121,8 @@ export function createIncidentController({ service }) {
           incident: await service.addResponder(
             request.params.incidentId,
             request.body?.responderId,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -127,7 +136,8 @@ export function createIncidentController({ service }) {
           incident: await service.removeResponder(
             request.params.incidentId,
             request.params.userId,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -141,7 +151,8 @@ export function createIncidentController({ service }) {
           incident: await service.changeOwner(
             request.params.incidentId,
             request.body?.responderId,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -165,7 +176,8 @@ export function createIncidentController({ service }) {
           task: await service.createTask(
             request.params.incidentId,
             request.body,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -180,7 +192,8 @@ export function createIncidentController({ service }) {
             request.params.incidentId,
             request.params.taskId,
             request.body,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {
@@ -214,7 +227,49 @@ export function createIncidentController({ service }) {
           handover: await service.createHandover(
             request.params.incidentId,
             request.body,
-            request.user
+            request.user,
+            request.get("Idempotency-Key")
+          )
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async resolutions(request, response, next) {
+      try {
+        response.status(200).json(
+          await service.resolutions(request.params.incidentId, request.user)
+        );
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async createResolution(request, response, next) {
+      try {
+        response.status(201).json({
+          resolution: await service.createResolution(
+            request.params.incidentId,
+            request.body,
+            request.user,
+            request.get("Idempotency-Key")
+          )
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async createVerification(request, response, next) {
+      try {
+        response.status(201).json({
+          verification: await service.createVerification(
+            request.params.incidentId,
+            request.params.resolutionId,
+            request.body,
+            request.user,
+            request.get("Idempotency-Key")
           )
         });
       } catch (error) {

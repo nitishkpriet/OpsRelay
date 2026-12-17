@@ -7,7 +7,9 @@ import { Bug as MongooseBug } from "../src/models/bug.js";
 const jwtSecret = "bugtrail-test-secret-with-more-than-thirty-two-characters";
 const people = new Map();
 const bugs = [];
+const contextPackages = new Map();
 let nextBugNumber = 1;
+let failNextContextPackageSave = false;
 
 const roles = ["admin", "tester", "developer", "other-developer", "responder"];
 const ids = {
@@ -103,6 +105,50 @@ class FakeBug {
   }
 }
 
+class FakeContextPackage {
+  constructor(values) {
+    Object.assign(this, values);
+  }
+
+  static async findOne({ bug }) {
+    return contextPackages.get(String(bug)) ?? null;
+  }
+
+  async save() {
+    if (failNextContextPackageSave) {
+      failNextContextPackageSave = false;
+      throw new Error("Context Package synchronization failed");
+    }
+    contextPackages.set(String(this.bug), this);
+    return this;
+  }
+}
+
+function restoreDocument(target, snapshot) {
+  for (const key of Object.keys(target)) delete target[key];
+  Object.assign(target, snapshot);
+}
+
+async function fakeTransactionRunner(operation) {
+  const bugSnapshots = bugs.map((bug) => [bug, structuredClone(bug)]);
+  const contextSnapshots = [...contextPackages.entries()].map(([key, context]) => [
+    key,
+    context,
+    structuredClone(context)
+  ]);
+  try {
+    return await operation(null);
+  } catch (error) {
+    for (const [bug, snapshot] of bugSnapshots) restoreDocument(bug, snapshot);
+    contextPackages.clear();
+    for (const [key, context, snapshot] of contextSnapshots) {
+      restoreDocument(context, snapshot);
+      contextPackages.set(key, context);
+    }
+    throw error;
+  }
+}
+
 let server;
 let baseUrl;
 
@@ -120,7 +166,9 @@ before(async () => {
   }
   server = createApp({
     bugModel: FakeBug,
+    contextPackageModel: FakeContextPackage,
     userModel: FakeUser,
+    transactionRunner: fakeTransactionRunner,
     jwtSecret
   }).listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
@@ -129,7 +177,9 @@ before(async () => {
 
 beforeEach(() => {
   bugs.length = 0;
+  contextPackages.clear();
   nextBugNumber = 1;
+  failNextContextPackageSave = false;
 });
 
 after(async () => {
@@ -173,8 +223,8 @@ function report(overrides = {}) {
   };
 }
 
-async function createBug(overrides = {}) {
-  const response = await request("", { method: "POST", body: report(overrides) });
+async function createBug(overrides = {}, role = "tester") {
+  const response = await request("", { role, method: "POST", body: report(overrides) });
   assert.equal(response.status, 201);
   return (await response.json()).bug;
 }
@@ -352,6 +402,116 @@ test("testers can assign only developers and assignment advances Open to Assigne
     body: { assigneeId: ids["other-developer"] }
   });
   assert.equal(developerAssign.status, 403);
+});
+
+test("admins can assign bugs to developers", async () => {
+  const bug = await createBug();
+  const assigned = await request(`/${bug.bugId}/assignee`, {
+    role: "admin",
+    method: "POST",
+    body: { assigneeId: ids.developer }
+  });
+  const body = (await assigned.json()).bug;
+
+  assert.equal(assigned.status, 200);
+  assert.equal(body.assignee, ids.developer);
+  assert.equal(body.assigneeName, "developer");
+  assert.equal(body.status, "Assigned");
+});
+
+test("developers cannot assign bugs to themselves", async () => {
+  const bug = await createBug({}, "developer");
+  const denied = await request(`/${bug.bugId}/assignee`, {
+    role: "developer",
+    method: "POST",
+    body: { assigneeId: ids.developer }
+  });
+
+  assert.equal(denied.status, 403);
+  assert.equal(bugs[0].assignee, null);
+});
+
+test("generic status transition to Assigned requires an existing developer assignee", async () => {
+  const bug = await createBug();
+  const unassignedTransition = await request(`/${bug.bugId}/status`, {
+    role: "admin",
+    method: "POST",
+    body: { status: "Assigned" }
+  });
+  assert.equal(unassignedTransition.status, 400);
+  assert.equal(bugs[0].status, "Open");
+
+  bugs[0].assignee = ids.tester;
+  const invalidAssigneeTransition = await request(`/${bug.bugId}/status`, {
+    role: "admin",
+    method: "POST",
+    body: { status: "Assigned" }
+  });
+  assert.equal(invalidAssigneeTransition.status, 400);
+  assert.equal(bugs[0].status, "Open");
+
+  bugs[0].assignee = ids.developer;
+  const validAssigneeTransition = await request(`/${bug.bugId}/status`, {
+    role: "admin",
+    method: "POST",
+    body: { status: "Assigned" }
+  });
+  assert.equal(validAssigneeTransition.status, 200);
+  assert.equal((await validAssigneeTransition.json()).bug.status, "Assigned");
+});
+
+test("assignment synchronizes only assignee fields on an existing Context Package", async () => {
+  const bug = await createBug();
+  const contextPackage = new FakeContextPackage({
+    bug: bug._id,
+    source: {
+      bugId: bug.bugId,
+      title: bug.title,
+      description: bug.description,
+      reporter: bug.reporter,
+      reporterName: bug.reporterName,
+      assignee: null,
+      assigneeName: null
+    }
+  });
+  await contextPackage.save();
+
+  const assigned = await request(`/${bug.bugId}/assignee`, {
+    method: "POST",
+    body: { assigneeId: ids.developer }
+  });
+
+  assert.equal(assigned.status, 200);
+  assert.equal(contextPackage.source.assignee, ids.developer);
+  assert.equal(contextPackage.source.assigneeName, "developer");
+  assert.equal(contextPackage.source.bugId, bug.bugId);
+  assert.equal(contextPackage.source.title, bug.title);
+  assert.equal(contextPackage.source.description, bug.description);
+  assert.equal(contextPackage.source.reporter, bug.reporter);
+  assert.equal(contextPackage.source.reporterName, bug.reporterName);
+});
+
+test("assignment rolls back when Context Package synchronization fails", async () => {
+  const bug = await createBug();
+  const contextPackage = new FakeContextPackage({
+    bug: bug._id,
+    source: { assignee: null, assigneeName: null }
+  });
+  await contextPackage.save();
+  failNextContextPackageSave = true;
+
+  const failed = await request(`/${bug.bugId}/assignee`, {
+    method: "POST",
+    body: { assigneeId: ids.developer }
+  });
+
+  assert.equal(failed.status, 500);
+  assert.equal(bugs[0].assignee, null);
+  assert.equal(bugs[0].assigneeName, null);
+  assert.equal(bugs[0].status, "Open");
+  assert.equal(bugs[0].activity.length, 1);
+  assert.equal(contextPackage.source.assignee, null);
+  assert.equal(contextPackage.source.assigneeName, null);
 });
 
 test("assigned developers and testers follow the permitted status workflow", async () => {

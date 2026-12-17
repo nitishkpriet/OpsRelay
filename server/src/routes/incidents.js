@@ -7,7 +7,9 @@ import { Incident } from "../models/incident.js";
 import { IncidentActivity } from "../models/incident-activity.js";
 import { IncidentCounter } from "../models/incident-counter.js";
 import { IncidentHandover } from "../models/incident-handover.js";
+import { IncidentResolution } from "../models/incident-resolution.js";
 import { IncidentTask } from "../models/incident-task.js";
+import { IncidentVerification } from "../models/incident-verification.js";
 import { User } from "../models/user.js";
 import { createIncidentService } from "../services/incident-service.js";
 
@@ -17,10 +19,13 @@ export function createIncidentRouter({
   incidentActivityModel = IncidentActivity,
   incidentTaskModel = IncidentTask,
   incidentHandoverModel = IncidentHandover,
+  incidentResolutionModel = IncidentResolution,
+  incidentVerificationModel = IncidentVerification,
   bugModel = Bug,
   contextPackageModel = ContextPackage,
   userModel = User,
   jwtSecret = process.env.JWT_SECRET,
+  transactionRunner,
   idFactory
 } = {}) {
   const router = Router();
@@ -31,9 +36,12 @@ export function createIncidentRouter({
     IncidentActivity: incidentActivityModel,
     IncidentTask: incidentTaskModel,
     IncidentHandover: incidentHandoverModel,
+    IncidentResolution: incidentResolutionModel,
+    IncidentVerification: incidentVerificationModel,
     Bug: bugModel,
     ContextPackage: contextPackageModel,
     User: userModel,
+    transactionRunner,
     idFactory
   });
   const controller = createIncidentController({ service });
@@ -49,6 +57,12 @@ export function createIncidentRouter({
   router.patch("/:incidentId/owner", controller.changeOwner);
   router.patch("/:incidentId/status", controller.changeStatus);
   router.post("/:incidentId/reopen", controller.reopen);
+  router.get("/:incidentId/resolutions", controller.resolutions);
+  router.post("/:incidentId/resolutions", controller.createResolution);
+  router.post(
+    "/:incidentId/resolutions/:resolutionId/verifications",
+    controller.createVerification
+  );
   router.post("/:incidentId/updates", controller.addInvestigationUpdate);
   router.get("/:incidentId/tasks", controller.listTasks);
   router.post("/:incidentId/tasks", controller.createTask);

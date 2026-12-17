@@ -8,7 +8,9 @@ import { Incident } from "./models/incident.js";
 import { IncidentActivity } from "./models/incident-activity.js";
 import { IncidentCounter } from "./models/incident-counter.js";
 import { IncidentHandover } from "./models/incident-handover.js";
+import { IncidentResolution } from "./models/incident-resolution.js";
 import { IncidentTask } from "./models/incident-task.js";
+import { IncidentVerification } from "./models/incident-verification.js";
 import { User } from "./models/user.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createBugRouter } from "./routes/bugs.js";
@@ -24,6 +26,9 @@ export function createApp({
   incidentActivityModel = IncidentActivity,
   incidentTaskModel = IncidentTask,
   incidentHandoverModel = IncidentHandover,
+  incidentResolutionModel = IncidentResolution,
+  incidentVerificationModel = IncidentVerification,
+  transactionRunner,
   userModel = User,
   jwtSecret = process.env.JWT_SECRET
 } = {}) {
@@ -33,7 +38,13 @@ export function createApp({
   app.use(cookieParser());
   app.use("/api", healthRouter);
   app.use("/api/auth", createAuthRouter({ User: userModel, jwtSecret }));
-  app.use("/api/bugs", createBugRouter({ bugModel, userModel, jwtSecret }));
+  app.use("/api/bugs", createBugRouter({
+    bugModel,
+    contextPackageModel,
+    userModel,
+    jwtSecret,
+    transactionRunner
+  }));
   app.use("/api/context-packages/bugs", createContextPackageRouter({
     contextPackageModel,
     bugModel,
@@ -46,10 +57,13 @@ export function createApp({
     incidentActivityModel,
     incidentTaskModel,
     incidentHandoverModel,
+    incidentResolutionModel,
+    incidentVerificationModel,
     bugModel,
     contextPackageModel,
     userModel,
-    jwtSecret
+    jwtSecret,
+    transactionRunner
   }));
   app.use(notFoundHandler);
   app.use(errorHandler);

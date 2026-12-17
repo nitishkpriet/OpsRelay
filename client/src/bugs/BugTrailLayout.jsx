@@ -30,12 +30,12 @@ export default function BugTrailLayout() {
         </Link>
         <nav className="primary-nav" aria-label="Main navigation">
           {user.role !== "responder" && (
-            <NavLink to="/bugs" end className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
+            <NavLink to="/bugs" className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
               BugTrail
             </NavLink>
           )}
-          <NavLink to="/incidents" end className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
-            Incidents
+          <NavLink to="/incidents" className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
+            Incident Center
           </NavLink>
         </nav>
         <div className="account-actions">

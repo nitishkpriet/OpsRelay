@@ -4,6 +4,7 @@ import { useAuth } from "../auth/AuthContext.jsx";
 import IncidentActivityTimeline from "./IncidentActivityTimeline.jsx";
 import IncidentHandoverPanel from "./IncidentHandoverPanel.jsx";
 import IncidentInvestigationUpdate from "./IncidentInvestigationUpdate.jsx";
+import IncidentResolutionPanel from "./IncidentResolutionPanel.jsx";
 import IncidentSeverityBadge from "./IncidentSeverityBadge.jsx";
 import IncidentStatusBadge from "./IncidentStatusBadge.jsx";
 import InvestigationTaskList from "./InvestigationTaskList.jsx";
@@ -13,7 +14,7 @@ import { incidentApi } from "./api.js";
 const nextStatuses = {
   Open: ["Investigating"],
   Investigating: ["Mitigated"],
-  Mitigated: ["Resolved"],
+  Mitigated: [],
   Resolved: ["Closed"],
   Closed: []
 };
@@ -25,6 +26,10 @@ function dateTime(value) {
     dateStyle: "medium",
     timeStyle: "short"
   }).format(new Date(value));
+}
+
+function idOf(value) {
+  return value?._id ?? value?.id ?? value;
 }
 
 function evidenceReference(reference) {
@@ -136,9 +141,19 @@ export default function IncidentDetailPage() {
     return () => controller.abort();
   }, [incidentId]);
 
+  const canUpdateStatus = Boolean(incident && (
+    user.role === "admin" ||
+    (user.role === "responder" && (incident.responders ?? []).some((entry) =>
+      String(idOf(entry.user)) === user.id
+    ))
+  ));
   const allowedStatuses = useMemo(
-    () => incident ? nextStatuses[incident.status] ?? [] : [],
-    [incident]
+    () => {
+      if (!incident || !canUpdateStatus) return [];
+      if (incident.status === "Resolved" && !incident.activeVerification) return [];
+      return nextStatuses[incident.status] ?? [];
+    },
+    [incident, canUpdateStatus]
   );
   const canReopen = incident && reopenableStatuses.has(incident.status) &&
     (user.role === "admin" || incident.owner === user.id);
@@ -242,6 +257,13 @@ export default function IncidentDetailPage() {
           <IncidentHandoverPanel
             incident={incident}
             user={user}
+            onIncidentChange={setIncident}
+            onActivity={() => setActivityRevision((value) => value + 1)}
+          />
+          <IncidentResolutionPanel
+            incident={incident}
+            user={user}
+            refreshToken={activityRevision}
             onIncidentChange={setIncident}
             onActivity={() => setActivityRevision((value) => value + 1)}
           />

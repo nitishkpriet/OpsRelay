@@ -117,7 +117,18 @@ const incidentSchema = new mongoose.Schema(
     contextSnapshot: {
       type: contextSnapshotSchema,
       immutable: true
-    }
+    },
+    activeResolution: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "IncidentResolution",
+      default: null
+    },
+    activeVerification: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "IncidentVerification",
+      default: null
+    },
+    investigationUpdateRequired: { type: Boolean, default: false }
   },
   { timestamps: true }
 );

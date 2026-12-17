@@ -46,6 +46,11 @@ export default function ContextPackagePanel({ bug, user }) {
 
   const canEdit = ["admin", "tester"].includes(user.role) ||
     (user.role === "developer" && bug.assignee === user.id);
+  const canCreate = ["admin", "tester"].includes(user.role) ||
+    (user.role === "developer" && (
+      String(bug.assignee?._id ?? bug.assignee) === user.id ||
+      String(bug.reporter?._id ?? bug.reporter) === user.id
+    ));
   const canEscalate = ["admin", "tester"].includes(user.role) ||
     (user.role === "developer" && bug.assignee === user.id);
 
@@ -247,8 +252,13 @@ export default function ContextPackagePanel({ bug, user }) {
         <div className="panel-header"><div><p className="section-kicker">CONTEXT CONTINUITY</p><h2 id="context-heading">Investigation context</h2></div></div>
         {packageMissing ? (
           <div className="context-create-prompt">
-            <p className="muted">No context package exists for this bug yet. Create one to collect investigation handover details.</p>
-            <button className="button button-primary" type="button" onClick={createPackage} disabled={saving}>{saving ? "Creating…" : "Create context package"}</button>
+            <p className="muted">No context package exists for this bug yet.</p>
+            {canCreate ? (
+              <>
+                <p className="muted">Create one to collect investigation handover details.</p>
+                <button className="button button-primary" type="button" onClick={createPackage} disabled={saving}>{saving ? "Creating…" : "Create context package"}</button>
+              </>
+            ) : <p className="muted">You do not have permission to create a context package for this bug.</p>}
             {error && <div className="error-alert" role="alert">{error}</div>}
           </div>
         ) : <div className="error-alert" role="alert">{error || "Context package could not be loaded."}</div>}
